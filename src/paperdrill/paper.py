@@ -33,37 +33,42 @@ class PaperBlueprint:
     single: int = 20
     multiple: int = 10
     judge: int = 10
+    blank: int = 0
 
     def get(self, qtype: QType) -> int:
         return {QType.SINGLE: self.single, QType.MULTIPLE: self.multiple,
-                QType.JUDGE: self.judge}[qtype]
+                QType.JUDGE: self.judge, QType.BLANK: self.blank}[qtype]
 
     def set(self, qtype: QType, value: int) -> None:
         if qtype is QType.SINGLE:
             self.single = int(value)
         elif qtype is QType.MULTIPLE:
             self.multiple = int(value)
-        else:
+        elif qtype is QType.JUDGE:
             self.judge = int(value)
+        else:
+            self.blank = int(value)
 
     @property
     def total(self) -> int:
-        return self.single + self.multiple + self.judge
+        return self.single + self.multiple + self.judge + self.blank
 
     def items(self) -> list[tuple[QType, int]]:
         return [(QType.SINGLE, self.single), (QType.MULTIPLE, self.multiple),
-                (QType.JUDGE, self.judge)]
+                (QType.JUDGE, self.judge), (QType.BLANK, self.blank)]
 
     def describe(self) -> str:
         parts = [f"{t.short} {n}" for t, n in self.items() if n > 0]
         return "、".join(parts) if parts else "（空）"
 
     def to_dict(self) -> dict:
-        return {"single": self.single, "multiple": self.multiple, "judge": self.judge}
+        return {"single": self.single, "multiple": self.multiple,
+                "judge": self.judge, "blank": self.blank}
 
     @classmethod
     def from_dict(cls, data: dict) -> "PaperBlueprint":
-        return cls(int(data.get("single", 0)), int(data.get("multiple", 0)), int(data.get("judge", 0)))
+        return cls(int(data.get("single", 0)), int(data.get("multiple", 0)),
+                   int(data.get("judge", 0)), int(data.get("blank", 0)))
 
 
 @dataclass
@@ -131,7 +136,9 @@ class PaperRound:
 
 
 def group_by_type(questions: list[Question]) -> dict[QType, list[Question]]:
-    groups: dict[QType, list[Question]] = {QType.SINGLE: [], QType.MULTIPLE: [], QType.JUDGE: []}
+    groups: dict[QType, list[Question]] = {
+        QType.SINGLE: [], QType.MULTIPLE: [], QType.JUDGE: [], QType.BLANK: []
+    }
     for q in questions:
         groups[q.qtype].append(q)
     return groups

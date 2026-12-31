@@ -38,7 +38,7 @@ def run(initial_bank: "str | None" = None) -> int:
         settings.bank_path = initial_bank
     controller = PaperDrillController(settings=settings)
     window = MainWindow(controller, theme_mode=getattr(settings, "theme", "system") or "system",
-                        autoload=False)
+                        autoload=False, initial_bank=initial_bank)
     window.show()
     window.activateWindow()
     # 先把首帧画出来再载入题库：窗口秒开，题库解析放到事件循环里做。

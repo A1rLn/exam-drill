@@ -82,7 +82,7 @@ class Theme:
     selection: str        # 表格/列表选中行底色（比 primary_weak 更实，保证"看得出选中"）
 
     # 尺寸与排版
-    radius: int = 8
+    radius: int = 9
     radius_card: int = 14
     space_xs: int = 4
     space_sm: int = 8
@@ -115,54 +115,54 @@ class Theme:
 LIGHT = Theme(
     name="light",
     dark=False,
-    bg="#F5F7FA",
+    bg="#F1F5F9",
     surface="#FFFFFF",
-    surface_alt="#EEF2F7",
-    surface_hover="#F2F6FB",
-    border="#DCE3EC",
-    border_strong="#C2CCDA",
-    text="#1B2430",
-    text_muted="#5B6878",
-    text_faint="#8B97A6",
+    surface_alt="#EEF2F6",
+    surface_hover="#E0E7FF",
+    border="#CBD5E1",
+    border_strong="#94A3B8",
+    text="#0F172A",
+    text_muted="#475569",
+    text_faint="#64748B",
     text_inverse="#FFFFFF",
-    # 主色取深到能在其上使用白字的青绿（#FFFFFF on #0B7F72 ≈ 5.2:1，满足 WCAG AA）
-    primary="#0B7F72",
-    primary_hover="#09695F",
-    primary_weak="#E4F6F3",
-    success="#128A4B",
-    success_weak="#E6F6ED",
-    danger="#C62828",
-    danger_weak="#FDECEC",
-    warning="#B26A00",
-    warning_weak="#FDF3E3",
-    focus="#0B7FD4",
-    selection="#CFEAE5",
+    # 晨雾靛蓝：#FFFFFF on #4338CA ≈ 7.9:1，远超 WCAG AA
+    primary="#4338CA",
+    primary_hover="#3730A3",
+    primary_weak="#EEF2FF",
+    success="#059669",
+    success_weak="#ECFDF5",
+    danger="#DC2626",
+    danger_weak="#FEF2F2",
+    warning="#D97706",
+    warning_weak="#FFFBEB",
+    focus="#6366F1",
+    selection="#E0E7FF",
 )
 
 DARK = Theme(
     name="dark",
     dark=True,
-    bg="#11151C",
-    surface="#1A2029",
-    surface_alt="#222A35",
-    surface_hover="#252F3B",
-    border="#2C3644",
-    border_strong="#3B4757",
-    text="#E6EDF5",
-    text_muted="#9AA7B6",
-    text_faint="#75828F",
-    text_inverse="#0E1319",
-    primary="#2BC4B0",
-    primary_hover="#40D3BF",
-    primary_weak="#123B36",
-    success="#3CCF82",
-    success_weak="#12301F",
-    danger="#FF6B6B",
-    danger_weak="#3A1D1D",
-    warning="#F0B232",
-    warning_weak="#3A2E12",
-    focus="#57B4FF",
-    selection="#1C4A44",
+    bg="#0D1117",
+    surface="#161B26",
+    surface_alt="#1F2736",
+    surface_hover="#283247",
+    border="#2D374B",
+    border_strong="#475569",
+    text="#F1F5F9",
+    text_muted="#B4C0D3",
+    text_faint="#7F8EA3",
+    text_inverse="#0B0F1A",
+    primary="#818CF8",
+    primary_hover="#A5B4FC",
+    primary_weak="#1E2346",
+    success="#34D399",
+    success_weak="#0F2E24",
+    danger="#FB7185",
+    danger_weak="#381822",
+    warning="#FBBF24",
+    warning_weak="#362912",
+    focus="#818CF8",
+    selection="#262D59",
 )
 
 PALETTES = {"light": LIGHT, "dark": DARK}
@@ -226,10 +226,12 @@ def contrast_ratio(foreground: "str | QColor", background: "str | QColor") -> fl
 
 # ---------------------------------------------------------------- 自绘小图标
 _ARROW_CACHE: dict[tuple[str, str], str] = {}
+_CHECK_CACHE: dict[str, str] = {}
+_RADIO_CACHE: dict[str, str] = {}
 
 
 def _arrow_icon(color: str, up: bool) -> str:
-    """生成 spinbox 上下箭头的小 PNG（QSS 一旦美化 up/down-button 就不再画原生箭头）。
+    """生成 spinbox / combobox 上下箭头的小 PNG（QSS 一旦美化子控件就不再画原生箭头）。
 
     画到系统临时目录（ASCII 路径，避免中文路径在 QSS url 里出问题），按颜色缓存。
     任何异常都返回空串，让样式退化为"没有箭头"而不是崩溃。
@@ -269,13 +271,78 @@ def _arrow_icon(color: str, up: bool) -> str:
         return ""
 
 
+def _check_icon(color: str) -> str:
+    """生成复选框勾选态的对勾 PNG，写到系统临时目录并按颜色缓存。"""
+    cached = _CHECK_CACHE.get(color)
+    if cached:
+        return cached
+    try:
+        import tempfile
+        from pathlib import Path
+
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+
+        size = 14
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        pen = QPen(QColor(color), 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        painter.setPen(pen)
+        painter.drawLine(QPointF(2.8, 7.2), QPointF(5.8, 10.3))
+        painter.drawLine(QPointF(5.8, 10.3), QPointF(11.3, 3.8))
+        painter.end()
+
+        out = Path(tempfile.gettempdir()) / "paperdrill_ui" / f"check_{color.lstrip('#')}.png"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        pixmap.save(str(out), "PNG")
+        _CHECK_CACHE[color] = out.as_posix()
+        return _CHECK_CACHE[color]
+    except Exception:
+        return ""
+
+
+def _radio_dot_icon(color: str) -> str:
+    """生成单选框选中态的居中圆点 PNG，写到系统临时目录并按颜色缓存。"""
+    cached = _RADIO_CACHE.get(color)
+    if cached:
+        return cached
+    try:
+        import tempfile
+        from pathlib import Path
+
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtGui import QColor, QPainter, QPixmap
+
+        size = 14
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setBrush(QColor(color))
+        painter.setPen(Qt.NoPen)
+        painter.drawEllipse(QPointF(7.0, 7.0), 3.3, 3.3)
+        painter.end()
+
+        out = Path(tempfile.gettempdir()) / "paperdrill_ui" / f"radio_{color.lstrip('#')}.png"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        pixmap.save(str(out), "PNG")
+        _RADIO_CACHE[color] = out.as_posix()
+        return _RADIO_CACHE[color]
+    except Exception:
+        return ""
+
+
 # ---------------------------------------------------------------- QSS
 def build_stylesheet(theme: Theme) -> str:
     """按设计令牌生成整窗 QSS。"""
     t = theme
     family = font_family()
-    up_icon = _arrow_icon(t.text_muted, True)
-    down_icon = _arrow_icon(t.text_muted, False)
+    up_icon = _arrow_icon(t.text, True)
+    down_icon = _arrow_icon(t.text, False)
+    check_icon = _check_icon(t.text_inverse)
+    radio_icon = _radio_dot_icon(t.text_inverse)
     arrow_css = ""
     if up_icon and down_icon:
         arrow_css = (
@@ -283,7 +350,33 @@ def build_stylesheet(theme: Theme) -> str:
             f' width: 9px; height: 9px; }}\n'
             f'QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url("{down_icon}");'
             f' width: 9px; height: 9px; }}\n'
+            f'QComboBox::down-arrow {{ image: url("{down_icon}");'
+            f' width: 10px; height: 10px; }}\n'
         )
+    check_img_css = f'    image: url("{check_icon}");\n' if check_icon else ""
+    radio_img_css = f'    image: url("{radio_icon}");\n' if radio_icon else ""
+    if t.dark:
+        primary_grad = "qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #939DFB, stop:1 #7C87F7)"
+        primary_hover_grad = "qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #A5B4FC, stop:1 #818CF8)"
+        btn_bg = "#222B3D"
+        btn_border = "#334155"
+        btn_bottom = "#475569"
+        ghost_border = "#373E73"
+        danger_border = "#9F1239"
+        disabled_bg = "#131824"
+        disabled_border = "#232C3F"
+        table_head_bg = "#1B2333"
+    else:
+        primary_grad = "qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #4F46E5, stop:1 #4338CA)"
+        primary_hover_grad = "qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #4338CA, stop:1 #3730A3)"
+        btn_bg = "#FFFFFF"
+        btn_border = "#CBD5E1"
+        btn_bottom = "#94A3B8"
+        ghost_border = "#C7D2FE"
+        danger_border = "#FCA5A5"
+        disabled_bg = "#F1F5F9"
+        disabled_border = "#E2E8F0"
+        table_head_bg = "#F8FAFC"
     return f"""
 /* ---------------- 基础 ---------------- */
 QWidget {{
@@ -300,7 +393,7 @@ QToolTip {{
     color: {t.text};
     border: 1px solid {t.border};
     border-radius: {t.radius}px;
-    padding: 6px 8px;
+    padding: 6px 10px;
 }}
 
 /* ---------------- 侧边导航 ---------------- */
@@ -310,33 +403,36 @@ QToolTip {{
 }}
 #SideBarBrand {{
     color: {t.primary};
-    font-size: {t.font_size_title + 2}px;
+    font-size: {t.font_size_title + 3}px;
     font-weight: 700;
 }}
 #SideBarSub {{
-    color: {t.text_muted};
+    color: {t.text_faint};
     font-size: {t.font_size_small}px;
 }}
 QPushButton#NavButton {{
-    background: transparent;
-    border: none;
-    border-radius: {t.radius}px;
-    color: {t.text_muted};
-    padding: 10px 12px;
+    background: {t.bg};
+    border: 1px solid transparent;
+    border-radius: 10px;
+    color: {t.text};
+    padding: 11px 16px;
     text-align: left;
     font-size: {t.font_size}px;
+    font-weight: 600;
 }}
 QPushButton#NavButton:hover {{
-    background: {t.surface_hover};
-    color: {t.text};
+    background: {t.primary_weak};
+    border-color: {ghost_border};
+    color: {t.primary};
 }}
 QPushButton#NavButton:focus {{
     outline: none;
-    border: 1px solid {t.focus};
+    border: 1.5px solid {t.focus};
 }}
 QPushButton#NavButton[active="true"] {{
-    background: {t.primary_weak};
-    color: {t.primary};
+    background: {primary_grad};
+    border: 1px solid {t.primary};
+    color: {t.text_inverse};
     font-weight: 700;
 }}
 
@@ -358,7 +454,8 @@ QPushButton#NavButton[active="true"] {{
 #SectionLabel {{
     color: {t.text_muted};
     font-size: {t.font_size_small}px;
-    letter-spacing: 0.5px;
+    font-weight: 600;
+    letter-spacing: 0.4px;
 }}
 #HeroNumber {{
     color: {t.text};
@@ -396,60 +493,84 @@ QPushButton#NavButton[active="true"] {{
 
 /* ---------------- 按钮 ---------------- */
 QPushButton {{
-    background: {t.surface_alt};
-    border: 1px solid {t.border};
+    background: {btn_bg};
+    border: 1px solid {btn_border};
+    border-bottom: 2px solid {btn_bottom};
     border-radius: {t.radius}px;
     color: {t.text};
-    padding: 7px 14px;
-    min-height: 18px;
+    font-weight: 600;
+    padding: 7px 16px;
+    min-height: 20px;
 }}
 QPushButton:hover {{
-    background: {t.surface_hover};
-    border-color: {t.border_strong};
+    background: {t.primary_weak};
+    border-color: {t.primary};
+    color: {t.primary};
 }}
 QPushButton:pressed {{
-    background: {t.border};
+    background: {t.selection};
+    border-bottom-width: 1px;
 }}
 QPushButton:focus {{
     outline: none;
-    border: 1px solid {t.focus};
+    border: 1.5px solid {t.focus};
 }}
 QPushButton:disabled {{
     color: {t.text_faint};
-    background: {t.surface_alt};
-    border-color: {t.border};
+    background: {disabled_bg};
+    border: 1px solid {disabled_border};
+    font-weight: 400;
 }}
 QPushButton[kind="primary"] {{
-    background: {t.primary};
-    border: 1px solid {t.primary};
+    background: {primary_grad};
+    border: 1px solid {t.primary_hover};
     color: {t.text_inverse};
     font-weight: 700;
 }}
 QPushButton[kind="primary"]:hover {{
-    background: {t.primary_hover};
+    background: {primary_hover_grad};
     border-color: {t.primary_hover};
+    color: {t.text_inverse};
 }}
 QPushButton[kind="primary"]:disabled {{
-    background: {t.surface_alt};
-    border-color: {t.border};
+    background: {disabled_bg};
+    border: 1px solid {disabled_border};
     color: {t.text_faint};
+    font-weight: 400;
 }}
 QPushButton[kind="ghost"] {{
-    background: transparent;
-    border: 1px solid transparent;
-    color: {t.text_muted};
+    background: {t.primary_weak};
+    border: 1px solid {ghost_border};
+    color: {t.primary};
+    font-weight: 600;
 }}
 QPushButton[kind="ghost"]:hover {{
-    background: {t.surface_hover};
-    color: {t.text};
+    background: {t.selection};
+    border-color: {t.primary};
+    color: {t.primary};
+}}
+QPushButton[kind="ghost"]:disabled {{
+    background: {disabled_bg};
+    border: 1px solid {disabled_border};
+    color: {t.text_faint};
+    font-weight: 400;
 }}
 QPushButton[kind="danger"] {{
-    background: transparent;
-    border: 1px solid {t.danger};
+    background: {t.danger_weak};
+    border: 1px solid {danger_border};
     color: {t.danger};
+    font-weight: 600;
 }}
 QPushButton[kind="danger"]:hover {{
-    background: {t.danger_weak};
+    background: {t.danger};
+    border-color: {t.danger};
+    color: {t.text_inverse};
+}}
+QPushButton[kind="danger"]:disabled {{
+    background: {disabled_bg};
+    border: 1px solid {disabled_border};
+    color: {t.text_faint};
+    font-weight: 400;
 }}
 
 /* ---------------- 菜单栏 ---------------- */
@@ -466,151 +587,168 @@ QMenuBar::item {{
 }}
 QMenuBar::item:selected {{
     background: {t.primary_weak};
-    color: {t.text};
+    color: {t.primary};
+    font-weight: 600;
 }}
 QMenuBar::item:pressed {{
-    background: {t.primary_weak};
+    background: {t.selection};
 }}
 
 /* ---------------- 输入 ---------------- */
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     background: {t.surface};
-    border: 1px solid {t.border};
+    border: 1px solid {t.border_strong};
     border-radius: {t.radius}px;
-    padding: 5px 8px;
+    padding: 5px 10px;
     color: {t.text};
     selection-background-color: {t.primary};
     selection-color: {t.text_inverse};
-    min-height: 18px;
+    min-height: 20px;
+}}
+QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover {{
+    border-color: {t.focus};
 }}
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
-    border: 1px solid {t.focus};
+    border: 1.5px solid {t.primary};
+}}
+QComboBox::drop-down {{
+    subcontrol-origin: border;
+    subcontrol-position: center right;
+    width: 24px;
+    margin: 1px 1px 1px 0;
+    background: transparent;
+    border-left: 1px solid {t.border};
+    border-top-right-radius: {t.radius - 1}px;
+    border-bottom-right-radius: {t.radius - 1}px;
+}}
+QComboBox::drop-down:hover {{
+    background: {t.primary_weak};
 }}
 QSpinBox::up-button, QDoubleSpinBox::up-button {{
     subcontrol-origin: border;
     subcontrol-position: top right;
-    width: 16px;
-    margin: 3px 3px 0 0;
+    width: 18px;
+    margin: 2px 2px 0 0;
     border: none;
-    border-radius: 3px;
+    border-radius: 4px;
     background: {t.surface_alt};
 }}
 QSpinBox::down-button, QDoubleSpinBox::down-button {{
     subcontrol-origin: border;
     subcontrol-position: bottom right;
-    width: 16px;
-    margin: 0 3px 3px 0;
+    width: 18px;
+    margin: 0 2px 2px 0;
     border: none;
-    border-radius: 3px;
+    border-radius: 4px;
     background: {t.surface_alt};
 }}
 QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
 QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
-    background: {t.border};
+    background: {t.primary_weak};
 }}
 {arrow_css}QComboBox QAbstractItemView {{
     background: {t.surface};
     border: 1px solid {t.border};
-    selection-background-color: {t.primary_weak};
+    selection-background-color: {t.selection};
     selection-color: {t.text};
     outline: none;
 }}
 QCheckBox, QRadioButton {{
-    spacing: 7px;
+    spacing: 8px;
     color: {t.text};
+    font-weight: 500;
 }}
-/* 勾选框/单选框：自绘 indicator（原生绘制在深色主题下对勾几乎不可见）。
-   不用图片资源：勾选态用实心方块、单选态用圆点+浅色环，深浅主题都清晰。 */
+QCheckBox:hover, QRadioButton:hover {{
+    color: {t.primary};
+}}
+/* 勾选框/单选框：自绘 indicator + 反白对勾/圆点图标，深浅主题都清晰柔和。 */
 QCheckBox::indicator {{
-    width: 15px;
-    height: 15px;
-    border: 1px solid {t.border_strong};
-    border-radius: 3px;
+    width: 16px;
+    height: 16px;
+    border: 1.5px solid {t.border_strong};
+    border-radius: 5px;
     background: {t.surface};
 }}
 QCheckBox::indicator:hover {{ border-color: {t.primary}; }}
 QCheckBox::indicator:checked {{
     background: {t.primary};
     border-color: {t.primary};
-}}
+{check_img_css}}}
 QRadioButton::indicator {{
-    width: 15px;
-    height: 15px;
-    border: 1px solid {t.border_strong};
-    border-radius: 8px;
+    width: 16px;
+    height: 16px;
+    border: 1.5px solid {t.border_strong};
+    border-radius: 9px;
     background: {t.surface};
 }}
 QRadioButton::indicator:hover {{ border-color: {t.primary}; }}
-/* 选中态用实心圆点（与勾选框的实心方块风格一致），深浅主题都一眼可辨 */
 QRadioButton::indicator:checked {{
     background: {t.primary};
-    border: 1px solid {t.primary};
-    border-radius: 8px;
-}}
+    border: 1.5px solid {t.primary};
+    border-radius: 9px;
+{radio_img_css}}}
 QCheckBox:disabled, QRadioButton:disabled {{ color: {t.text_faint}; }}
 
 /* ---------------- 表格与列表 ---------------- */
 QTableView, QTreeView, QListView {{
     background: {t.surface};
-    alternate-background-color: {t.surface_alt};
+    alternate-background-color: {table_head_bg};
     border: 1px solid {t.border};
     border-radius: {t.radius}px;
     gridline-color: {t.border};
-    selection-background-color: {t.primary_weak};
+    selection-background-color: {t.selection};
     selection-color: {t.text};
     outline: none;
 }}
 QTableView::item, QTreeView::item {{
-    padding: 4px 6px;
+    padding: 6px 10px;
     border: none;
 }}
-/* 选中行：整行淡主色 + 左侧主色竖条，一眼能看出选的是哪一行。
-   注意必须显式写 :selected —— 一旦用 QSS 定制了 ::item，默认选中底色就不再绘制，
-   这也是"单击一行看不出变化"的根因。 */
+/* 选中行：整行柔和靛蓝高亮，无杂乱逐格竖条 */
 QTableView::item:selected, QTreeView::item:selected, QListView::item:selected {{
     background: {t.selection};
     color: {t.text};
-    border-left: 3px solid {t.primary};
+    border: none;
 }}
 QTableView::item:selected:!active, QTreeView::item:selected:!active,
 QListView::item:selected:!active {{
     background: {t.surface_alt};
     color: {t.text_muted};
-    border-left: 3px solid {t.border_strong};
+    border: none;
 }}
 QHeaderView::section {{
-    background: {t.surface_alt};
+    background: {table_head_bg};
     color: {t.text_muted};
     border: none;
     border-bottom: 1px solid {t.border};
-    padding: 6px 8px;
+    padding: 7px 10px;
     font-weight: 600;
 }}
 QTableCornerButton::section {{
-    background: {t.surface_alt};
+    background: {table_head_bg};
     border: none;
 }}
 
 /* ---------------- 滚动条 ---------------- */
 QScrollBar:vertical {{
     background: transparent;
-    width: 10px;
+    width: 8px;
     margin: 2px;
 }}
 QScrollBar::handle:vertical {{
     background: {t.border_strong};
-    border-radius: 5px;
+    border-radius: 4px;
     min-height: 28px;
 }}
-QScrollBar::handle:vertical:hover {{ background: {t.text_faint}; }}
+QScrollBar::handle:vertical:hover {{ background: {t.primary}; }}
 QScrollBar:horizontal {{
     background: transparent;
-    height: 10px;
+    height: 8px;
     margin: 2px;
 }}
 QScrollBar::handle:horizontal {{
     background: {t.border_strong};
-    border-radius: 5px;
+    border-radius: 4px;
     min-width: 28px;
 }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
@@ -623,7 +761,7 @@ QSplitter::handle:horizontal {{ width: 8px; }}
 QSplitter::handle:hover {{ background: {t.border}; }}
 QProgressBar {{
     background: {t.surface_alt};
-    border: none;
+    border: 1px solid {t.border};
     border-radius: 5px;
     height: 10px;
     text-align: center;
@@ -638,15 +776,25 @@ QTabWidget::pane {{
     background: {t.surface};
 }}
 QTabBar::tab {{
-    background: transparent;
+    background: {t.surface_alt};
     color: {t.text_muted};
     padding: 7px 16px;
-    border: none;
-    border-bottom: 2px solid transparent;
+    border: 1px solid {t.border};
+    border-bottom: none;
+    border-top-left-radius: 7px;
+    border-top-right-radius: 7px;
+    margin-right: 4px;
+    font-weight: 600;
+}}
+QTabBar::tab:hover {{
+    background: {t.primary_weak};
+    color: {t.primary};
 }}
 QTabBar::tab:selected {{
+    background: {t.primary_weak};
     color: {t.primary};
-    border-bottom: 2px solid {t.primary};
+    border-color: {t.primary};
+    border-bottom: 3px solid {t.primary};
     font-weight: 700;
 }}
 QMenu {{
@@ -661,7 +809,7 @@ QMenu::item {{
 }}
 QMenu::item:selected {{
     background: {t.primary_weak};
-    color: {t.text};
+    color: {t.primary};
 }}
 QMenu::separator {{
     height: 1px;

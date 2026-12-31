@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QFrame,
     QHBoxLayout,
@@ -21,11 +22,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ...models import QType
+from ...models import QType, judge_single_blank
 from ...practice import PracticeMode, Scope
 from ..controller import PaperDrillController, UiState
 from ..theme import Theme
 from ..widgets import (
+    BlankLineEdit,
     Card,
     EmptyState,
     HLine,
@@ -42,13 +44,13 @@ from ..widgets import (
 __all__ = ["PracticePage"]
 
 SCOPE_OPTIONS = [(s.value, s.label) for s in
-                 (Scope.ALL, Scope.SINGLE, Scope.MULTIPLE, Scope.JUDGE)]
+                 (Scope.ALL, Scope.SINGLE, Scope.MULTIPLE, Scope.JUDGE, Scope.BLANK)]
 MODE_OPTIONS = [(m.value, m.label) for m in
                 (PracticeMode.ORDER, PracticeMode.RANDOM, PracticeMode.WRONG, PracticeMode.FRESH)]
 
 # 页面底部快捷键长条文案（横跨整页，一直可见）
-SHORTCUT_HINT = ("1~8 / A~H 选择选项　·　Enter 提交 / 下一题　·　← / → 上一题 / 下一题　·　"
-                 "F5 生成试卷　·　F9 交卷")
+SHORTCUT_HINT = ("1~8 / A~H 选选项　·　↑ / ↓ 切选项或空位　·　Enter 跳空 / 提交 / 下一题　·　"
+                 "← / → 上一题 / 下一题　·　F5 组卷　·　F9 交卷")
 
 
 class PracticePage(QWidget):
@@ -65,6 +67,8 @@ class PracticePage(QWidget):
         self.controller = controller
         self.theme = theme
         self.option_rows: list = []
+        self.blank_edits: list[BlankLineEdit] = []
+        self._focused_question_key: str = ""
         self._build()
         # 自订阅控制器信号：页面可独立实例化（测试/嵌入式使用）也会保持最新
         # 只订阅 state_changed：控制器每次变化都会发它，避免与 practice_changed 重复刷新
@@ -81,34 +85,45 @@ class PracticePage(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(t.space_md)
 
-        # ---- 工具栏
+        # ---- 工具栏（两行舒展排布：1024px 最小宽度下也不挤压）
         tools = Card(t)
-        row = QHBoxLayout()
-        row.setSpacing(t.space_md)
-        row.addWidget(SectionLabel("练习范围", t))
+        row1 = QHBoxLayout()
+        row1.setSpacing(t.space_md)
+        row1.addWidget(SectionLabel("练习范围", t))
         self.scope_control = SegmentedControl(SCOPE_OPTIONS, t)
-        row.addWidget(self.scope_control)
-        row.addSpacing(t.space_lg)
-        row.addWidget(SectionLabel("练习模式", t))
-        self.mode_control = SegmentedControl(MODE_OPTIONS, t)
-        row.addWidget(self.mode_control)
-        row.addStretch(1)
-        tools.add_layout(row)
+        row1.addWidget(self.scope_control)
+        row1.addStretch(1)
+        self.restart_button = QPushButton("重新开始本轮")
+        self.restart_button.setProperty("kind", "ghost")
+        self.restart_button.setCursor(Qt.PointingHandCursor)
+        self.restart_button.setFocusPolicy(Qt.NoFocus)
+        row1.addWidget(self.restart_button)
+        tools.add_layout(row1)
 
-        toggles = QHBoxLayout()
-        toggles.setSpacing(t.space_lg)
+        row2 = QHBoxLayout()
+        row2.setSpacing(t.space_md)
+        row2.addWidget(SectionLabel("练习模式", t))
+        self.mode_control = SegmentedControl(MODE_OPTIONS, t)
+        row2.addWidget(self.mode_control)
+        row2.addStretch(1)
+        tools.add_layout(row2)
+
+        row3 = QHBoxLayout()
+        row3.setSpacing(t.space_lg)
         self.shuffle_single_box = QCheckBox("单选打乱选项")
         self.shuffle_multiple_box = QCheckBox("多选打乱选项")
-        self.auto_next_box = QCheckBox("答对自动下一题")
+        self.auto_next_box = QCheckBox("答完自动下一题")
+        self.auto_next_box.setToolTip(
+            "开启后：答对约 0.7 秒、答错约 1.4 秒自动跳到下一题（期间按 ←/→ 可取消）"
+        )
         self.analysis_box = QCheckBox("显示解析")
         for box in (self.shuffle_single_box, self.shuffle_multiple_box,
                     self.auto_next_box, self.analysis_box):
-            toggles.addWidget(box)
-        toggles.addStretch(1)
-        self.restart_button = QPushButton("重新开始本轮")
-        self.restart_button.setProperty("kind", "ghost")
-        toggles.addWidget(self.restart_button)
-        tools.add_layout(toggles)
+            box.setCursor(Qt.PointingHandCursor)
+            box.setFocusPolicy(Qt.NoFocus)
+            row3.addWidget(box)
+        row3.addStretch(1)
+        tools.add_layout(row3)
         root.addWidget(tools)
 
         # ---- 主体：左题面 / 右侧栏
@@ -183,6 +198,9 @@ class PracticePage(QWidget):
         self.prev_button = QPushButton("◀ 上一题")
         self.next_button = QPushButton("下一题 ▶")
         self.next_button.setProperty("kind", "primary")
+        for btn in (self.submit_button, self.reveal_button, self.prev_button, self.next_button):
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFocusPolicy(Qt.NoFocus)
         actions.addWidget(self.submit_button)
         actions.addWidget(self.reveal_button)
         actions.addStretch(1)
@@ -337,11 +355,18 @@ class PracticePage(QWidget):
                 box.blockSignals(False)
 
     def _render_question(self, state: UiState) -> None:
+        item = self.controller.current_item() if state.loaded else None
+        prev_qid = self._focused_question_key
+        prev_opt_idx = -1
+        focus = QApplication.focusWidget()
+        if focus in self.option_rows:
+            prev_opt_idx = self.option_rows.index(focus)
         clear_layout(self.options_box)
         self.option_rows = []
-        item = self.controller.current_item() if state.loaded else None
+        self.blank_edits = []
 
         if item is None:
+            self._focused_question_key = ""
             self.question_card.show()
             self.stem_label.hide()
             self.empty_state.show()
@@ -354,47 +379,204 @@ class PracticePage(QWidget):
             self.analysis_label.setText(state.analysis_text)
             self.pos_label.setText("第 0 / 0 题")
             self.type_badge.setText("")
+            self.type_badge.setStyleSheet("")
+            self.type_badge.hide()
             self.state_label.setText("")
             self._sync_answer_buttons(state, None)
             return
 
+        cur_qid = item.question.fingerprint
+        self._focused_question_key = cur_qid
+        cur_qid = item.question.fingerprint
+        self._focused_question_key = cur_qid
         self.empty_state.hide()
         self.question_card.show()
         self.stem_label.show()
         self.pos_label.setText(f"第 {state.position} / {state.total} 题")
+        t = self.theme
         self.type_badge.setText(item.qtype.value)
-        self.type_badge.setStyleSheet(f"color:{self.theme.warning};font-weight:700;")
+        self.type_badge.setStyleSheet(
+            f"background:{t.warning_weak};color:{t.warning};"
+            f"border:none;border-radius:10px;"
+            f"padding:3px 10px;font-weight:700;")
+        self.type_badge.show()
         self.state_label.setText(self._state_text(state, item))
         self.stem_label.setText(f"{state.position}. {(item.stem or '').strip()}")
 
         answered = state.answered
         selection = set(state.selection)
-        for letter, text in item.options():
-            option = OptionRow(letter, text, self.theme)
-            option.pressed.connect(self.press_option)
-            self.options_box.addWidget(option)
-            self.option_rows.append(option)
+        if item.qtype is QType.BLANK:
+            self._render_blank_inputs(item, state)
+        else:
+            for letter, text in item.options():
+                option = OptionRow(letter, text, self.theme)
+                option.pressed.connect(self.press_option)
+                self.options_box.addWidget(option)
+                self.option_rows.append(option)
 
-            state_name = "default"
-            mark = ""
-            if answered:
-                is_answer = letter in item.shown_answer
-                if is_answer:
-                    state_name = "correct"
-                    mark = "check"
+                state_name = "default"
+                mark = ""
+                if answered:
+                    is_answer = letter in item.shown_answer
+                    if is_answer:
+                        state_name = "correct"
+                        mark = "check"
+                    elif letter in selection:
+                        state_name = "wrong"
+                        mark = "cross"
+                    else:
+                        state_name = "dim"
                 elif letter in selection:
-                    state_name = "wrong"
-                    mark = "cross"
-                else:
-                    state_name = "dim"
-            elif letter in selection:
-                state_name = "selected"
-            option.set_state(state_name, mark)
-            option.set_enabled_look(not answered)
+                    state_name = "selected"
+                option.set_state(state_name, mark)
+                option.set_enabled_look(not answered)
 
         self._set_feedback(state.feedback, state.feedback_kind)
         self.analysis_label.setText(state.analysis_text)
         self._sync_answer_buttons(state, item)
+        if item.qtype is QType.BLANK and answered and state.feedback_kind != "empty":
+            # 提交后把焦点交给页面本身（按钮设为 NoFocus），方便再按 Enter 翻到下一题
+            self.setFocus(Qt.OtherFocusReason)
+        elif (item.qtype is not QType.BLANK and not answered
+              and cur_qid == prev_qid and 0 <= prev_opt_idx < len(self.option_rows)):
+            self.option_rows[prev_opt_idx].setFocus(Qt.OtherFocusReason)
+
+    def _render_blank_inputs(self, item, state: UiState) -> None:
+        """渲染填空题输入框组（支持单空/多空、判分着色与回车顺次跳转/提交）。"""
+        t = self.theme
+        groups = item.blank_answers or [[]]
+        n = len(groups)
+        saved_vals = list(state.blank_inputs or [])
+        answered = state.answered
+        revealed = state.feedback_kind == "reveal"
+
+        for idx in range(n):
+            row_widget = QWidget()
+            row_lay = QHBoxLayout(row_widget)
+            row_lay.setContentsMargins(0, 2, 0, 2)
+            row_lay.setSpacing(t.space_sm)
+
+            tag = QLabel("填写答案" if n == 1 else f"第 {idx + 1} 空")
+            tag.setAlignment(Qt.AlignCenter)
+            tag.setFixedWidth(78)
+            tag.setStyleSheet(
+                f"background:{t.primary_weak};color:{t.primary};"
+                f"border-radius:8px;padding:7px 8px;font-weight:700;"
+                f"font-size:{t.font_size_small}px;"
+            )
+            row_lay.addWidget(tag)
+
+            edit = BlankLineEdit()
+            edit.setMinimumHeight(40)
+            val = saved_vals[idx] if idx < len(saved_vals) else ""
+            edit.setText(val)
+            if n == 1:
+                placeholder = "请输入答案，按 Enter 提交"
+            elif idx + 1 < n:
+                placeholder = f"请输入第 {idx + 1} 空答案，按 Enter 跳至下一空"
+            else:
+                placeholder = f"请输入第 {idx + 1} 空答案，按 Enter 提交"
+            edit.setPlaceholderText(placeholder)
+            edit.setReadOnly(answered)
+            if answered:
+                accepted = groups[idx]
+                ref_text = " / ".join(accepted)
+                if revealed:
+                    edit.setStyleSheet(
+                        f"QLineEdit{{background:{t.warning_weak};border:1.5px solid {t.warning};"
+                        f"color:{t.text};font-weight:600;border-radius:{t.radius}px;padding:6px 12px;}}"
+                    )
+                elif judge_single_blank(val, accepted):
+                    edit.setStyleSheet(
+                        f"QLineEdit{{background:{t.success_weak};border:1.5px solid {t.success};"
+                        f"color:{t.success};font-weight:700;border-radius:{t.radius}px;padding:6px 12px;}}"
+                    )
+                else:
+                    edit.setStyleSheet(
+                        f"QLineEdit{{background:{t.danger_weak};border:1.5px solid {t.danger};"
+                        f"color:{t.danger};font-weight:600;border-radius:{t.radius}px;padding:6px 12px;}}"
+                    )
+                row_lay.addWidget(edit, 1)
+                badge = QLabel()
+                badge.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                if revealed:
+                    badge.setText(f"参考：{ref_text}")
+                    badge.setStyleSheet(
+                        f"background:{t.warning_weak};color:{t.warning};"
+                        f"border-radius:8px;padding:6px 10px;font-weight:600;"
+                    )
+                elif judge_single_blank(val, accepted):
+                    badge.setText("✔ 正确")
+                    badge.setStyleSheet(
+                        f"background:{t.success_weak};color:{t.success};"
+                        f"border-radius:8px;padding:6px 10px;font-weight:700;"
+                    )
+                else:
+                    badge.setText(f"✘ 参考：{ref_text}")
+                    badge.setStyleSheet(
+                        f"background:{t.danger_weak};color:{t.danger};"
+                        f"border-radius:8px;padding:6px 10px;font-weight:600;"
+                    )
+                row_lay.addWidget(badge)
+            else:
+                row_lay.addWidget(edit, 1)
+
+            self.options_box.addWidget(row_widget)
+            self.blank_edits.append(edit)
+
+        for idx, edit in enumerate(self.blank_edits):
+            edit.textChanged.connect(self._on_blank_text_changed)
+            edit.enter_requested.connect(lambda i=idx: self._on_blank_enter(i))
+            edit.move_blank_requested.connect(lambda d, i=idx: self.move_blank_focus(i, d))
+            edit.nav_prev_requested.connect(self.previous_requested.emit)
+            edit.nav_next_requested.connect(self.next_requested.emit)
+
+        if not answered and self.blank_edits:
+            self.blank_edits[0].setFocus(Qt.OtherFocusReason)
+
+    def move_blank_focus(self, current_index: int, delta: int) -> None:
+        if not self.blank_edits:
+            return
+        target = (current_index + delta) % len(self.blank_edits)
+        edit = self.blank_edits[target]
+        edit.setFocus(Qt.OtherFocusReason)
+        edit.setCursorPosition(len(edit.text()))
+
+    def move_option_focus(self, delta: int) -> bool:
+        if self.blank_edits and not self.controller.state.answered:
+            target = 0 if delta > 0 else len(self.blank_edits) - 1
+            edit = self.blank_edits[target]
+            edit.setFocus(Qt.OtherFocusReason)
+            edit.setCursorPosition(len(edit.text()))
+            return True
+        rows = [r for r in self.option_rows if r.is_selectable() and r.isEnabled()]
+        if not rows:
+            return False
+        focus = QApplication.focusWidget()
+        try:
+            cur = rows.index(focus)
+            target = (cur + delta) % len(rows)
+        except ValueError:
+            target = 0 if delta > 0 else len(rows) - 1
+        row = rows[target]
+        row.setFocus(Qt.OtherFocusReason)
+        self.scroll.ensureWidgetVisible(row)
+        return True
+
+    def _on_blank_text_changed(self, *_args) -> None:
+        self.controller.set_blank_inputs([e.text() for e in self.blank_edits])
+
+    def _on_blank_enter(self, index: int) -> None:
+        if self.controller.state.answered:
+            self.next_requested.emit()
+            return
+        if index + 1 < len(self.blank_edits):
+            edit = self.blank_edits[index + 1]
+            edit.setFocus(Qt.OtherFocusReason)
+            edit.setCursorPosition(len(edit.text()))
+        else:
+            self.controller.set_blank_inputs([e.text() for e in self.blank_edits])
+            self.controller.submit()
 
     def _state_text(self, state: UiState, item) -> str:
         if state.answered:
@@ -405,15 +587,17 @@ class PracticePage(QWidget):
         # 题型已由左侧徽标展示，这里只给操作提示，避免"单选题 单选题："重复
         if item.qtype is QType.MULTIPLE:
             return "勾选全部正确项后提交"
+        if item.qtype is QType.BLANK:
+            return f"填写答案后提交（共 {max(1, item.blank_count)} 空）"
         return "点选即判"
 
     def _sync_answer_buttons(self, state: UiState, item) -> None:
-        multiple = bool(item is not None and item.qtype is QType.MULTIPLE)
+        need_submit = bool(item is not None and item.qtype in (QType.MULTIPLE, QType.BLANK))
         if item is None:
             self.submit_button.setEnabled(False)
             self.reveal_button.setEnabled(False)
         else:
-            self.submit_button.setEnabled(multiple and not state.answered)
+            self.submit_button.setEnabled(need_submit and not state.answered)
             self.reveal_button.setEnabled(not state.answered)
         self.prev_button.setEnabled(state.loaded and state.position > 1)
         self.next_button.setEnabled(state.loaded and state.position < state.total)

@@ -46,6 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--single", type=int, default=20, help="试卷蓝图：每卷单选题数")
     p.add_argument("--multiple", type=int, default=10, help="试卷蓝图：每卷多选题数")
     p.add_argument("--judge", type=int, default=10, help="试卷蓝图：每卷判断题数")
+    p.add_argument("--blank", type=int, default=0, help="试卷蓝图：每卷填空题数")
     p.add_argument("--round-length", type=int, default=0, help="一轮张数（0=自动按覆盖计算）")
     p.add_argument("--plan", action="store_true", help="只打印组卷计划（轮长与覆盖），不生成")
     p.add_argument("--exam", default="", help="无界面模拟考试：指定卷号（如 A），交卷后打印成绩")
@@ -182,7 +183,7 @@ def _headless_paper(bank_path: str, args) -> int:
     if not active:
         print("[错误] 题库题目已被全部删减（可在图形界面「题库删减」中恢复）。")
         return 3
-    bp = PaperBlueprint(args.single, args.multiple, args.judge)
+    bp = PaperBlueprint(args.single, args.multiple, args.judge, args.blank)
     if bp.total <= 0:
         print("[错误] 每卷题目数量为 0。")
         return 2
@@ -190,20 +191,22 @@ def _headless_paper(bank_path: str, args) -> int:
     auto_n = min_round_length(active, bp)
     print(f"[蓝图] 每卷 {bp.total} 题（{bp.describe()}）")
     print(f"[轮长] 覆盖题库全部题目需 {auto_n} 张/轮"
-          f"（题库：单选 {stats['single']}、多选 {stats['multiple']}、判断 {stats['judge']}）")
+          f"（题库：单选 {stats['single']}、多选 {stats['multiple']}、"
+          f"判断 {stats['judge']}、填空 {stats['blank']}）")
 
     n = args.round_length if args.round_length > 0 else auto_n
     rnd = generate_round(active, bp, round_length=n, seed=args.seed)
     print(f"[生成] {rnd.summary()}　随机种子 {rnd.seed}")
     for key, (seen, total) in rnd.coverage.items():
-        name = {"single": "单选", "multiple": "多选", "judge": "判断"}.get(key, key)
+        name = {"single": "单选", "multiple": "多选", "judge": "判断", "blank": "填空"}.get(key, key)
         print(f"       - {name}：{seen}/{total}")
     for warn in rnd.warnings:
         print(f"[警告] {warn}")
     for paper in rnd.papers[:12]:
         print(f"       {paper.label}卷：{paper.total} 题"
               f"（单选 {paper.count_of(QType.SINGLE)}、多选 {paper.count_of(QType.MULTIPLE)}、"
-              f"判断 {paper.count_of(QType.JUDGE)}；其中补题 {paper.reused_count} 题）")
+              f"判断 {paper.count_of(QType.JUDGE)}、填空 {paper.count_of(QType.BLANK)}；"
+              f"其中补题 {paper.reused_count} 题）")
 
     if args.plan or not args.exam:
         return 0
@@ -215,13 +218,20 @@ def _headless_paper(bank_path: str, args) -> int:
         return 4
 
     exam = ExamSession(paper, store, shuffle_single=True, shuffle_multiple=True,
-                       scores={"single": 1.0, "multiple": 2.0, "judge": 1.0})
+                       scores={"single": 1.0, "multiple": 2.0, "judge": 1.0, "blank": 1.0})
     total = exam.total
     n_ok = max(0, min(total, int(total * max(0.0, min(1.0, args.exam_ratio)))))
     n_unanswered = min(2, max(0, total - n_ok))
     for i in range(total):
         item = exam.item(i)
-        if i < n_ok:
+        if item.qtype is QType.BLANK:
+            if i < n_ok:
+                exam.set_blank_answer(i, [g[0] for g in item.blank_answers])
+            elif i < total - n_unanswered:
+                exam.set_blank_answer(i, ["错误答案"] * max(1, item.blank_count))
+            else:
+                exam.clear_answer(i)
+        elif i < n_ok:
             exam.set_answer(i, set(item.shown_answer))
         elif i < total - n_unanswered:
             others = [lab for lab in item.labels if lab not in item.shown_answer]
@@ -243,7 +253,7 @@ def _headless_paper(bank_path: str, args) -> int:
 
 def _validate_args(args) -> "tuple[int, str]":
     """命令行参数校验；返回 ``(退出码, 错误文案)``，通过时退出码为 0。"""
-    for name in ("single", "multiple", "judge", "round_length"):
+    for name in ("single", "multiple", "judge", "blank", "round_length"):
         if int(getattr(args, name)) < 0:
             return 2, f"--{name.replace('_', '-')} 不能为负数"
     if args.practice is not None and args.practice <= 0:
@@ -360,7 +370,7 @@ def _run(args, bank: str, store_mod) -> int:
         stats = bank_stats(result.questions)
         print(f"[题库] {bank}")
         print(f"       共 {stats['total']} 题：单选 {stats['single']}、多选 {stats['multiple']}、"
-              f"判断 {stats['judge']}；含固定顺序题 {stats['fixed']} 道")
+              f"判断 {stats['judge']}、填空 {stats['blank']}；含固定顺序题 {stats['fixed']} 道")
         _print_bank_issues(result)
         _print_bank_warnings(result)
         if not result.questions:

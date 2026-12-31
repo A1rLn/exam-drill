@@ -119,6 +119,7 @@ def _paper_detail_columns() -> list[Column]:
         Column("单选", lambda p: p.count_of(Q.SINGLE), 70, Qt.AlignCenter),
         Column("多选", lambda p: p.count_of(Q.MULTIPLE), 70, Qt.AlignCenter),
         Column("判断", lambda p: p.count_of(Q.JUDGE), 70, Qt.AlignCenter),
+        Column("填空", lambda p: p.count_of(Q.BLANK), 70, Qt.AlignCenter),
         Column("其中补题", lambda p: p.reused_count, 100, Qt.AlignCenter),
     ]
 

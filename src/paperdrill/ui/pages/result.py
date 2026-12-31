@@ -64,6 +64,7 @@ class ExamResultPage(QWidget):
             pills.addWidget(pill)
         pills.addStretch(1)
         self.back_button = QPushButton("返回试卷配置")
+        self.back_button.setCursor(Qt.PointingHandCursor)
         link_clicked(self.back_button, self.back_requested)
         pills.addWidget(self.back_button)
         head.add_layout(pills)
@@ -75,7 +76,8 @@ class ExamResultPage(QWidget):
         self.per_row.setSpacing(t.space_md)
         per.add_layout(self.per_row)
         self.per_labels: dict[str, QLabel] = {}
-        for key, name in (("single", "单选"), ("multiple", "多选"), ("judge", "判断")):
+        for key, name in (("single", "单选"), ("multiple", "多选"),
+                          ("judge", "判断"), ("blank", "填空")):
             box = QVBoxLayout()
             box.setSpacing(2)
             title = QLabel(name)

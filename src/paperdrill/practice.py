@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Iterable, Sequence
 
-from .models import OPTION_LABELS, QType, Question
+from .models import OPTION_LABELS, QType, Question, judge_blank_answers
 from .paper import Paper, PaperBlueprint
 from .store import SESSION_WINDOW, ProgressStore, QRecord
 
@@ -48,16 +48,19 @@ class Scope(Enum):
     SINGLE = "single"
     MULTIPLE = "multiple"
     JUDGE = "judge"
+    BLANK = "blank"
 
     @property
     def label(self) -> str:
         return {"all": "整个题库", "single": "只练单选",
-                "multiple": "只练多选", "judge": "只练判断"}[self.value]
+                "multiple": "只练多选", "judge": "只练判断",
+                "blank": "只练填空"}[self.value]
 
     @property
     def qtype(self) -> "QType | None":
         return {"all": None, "single": QType.SINGLE,
-                "multiple": QType.MULTIPLE, "judge": QType.JUDGE}[self.value]
+                "multiple": QType.MULTIPLE, "judge": QType.JUDGE,
+                "blank": QType.BLANK}[self.value]
 
     @classmethod
     def from_label(cls, label: str) -> "Scope":
@@ -67,7 +70,7 @@ class Scope(Enum):
         return cls.ALL
 
 
-DEFAULT_SCORES = {"single": 1.0, "multiple": 2.0, "judge": 1.0}
+DEFAULT_SCORES = {"single": 1.0, "multiple": 2.0, "judge": 1.0, "blank": 1.0}
 
 
 @dataclass
@@ -80,6 +83,7 @@ class PracticeItem:
     texts: list[str] = field(default_factory=list)      # 显示文本
     shown_answer: set[str] = field(default_factory=set)  # 选择题正确答案（显示字母）
     shuffled: bool = False
+    blank_answers: list[list[str]] = field(default_factory=list)  # 填空题参考答案组
 
     @property
     def qtype(self) -> QType:
@@ -98,6 +102,10 @@ class PracticeItem:
         return len(self.texts)
 
     @property
+    def blank_count(self) -> int:
+        return len(self.blank_answers)
+
+    @property
     def fixed_order(self) -> bool:
         return self.question.fixed_order
 
@@ -105,6 +113,8 @@ class PracticeItem:
         """展示用正确答案文本。"""
         if self.qtype is QType.JUDGE:
             return "正确" if self.question.judge_answer else "错误"
+        if self.qtype is QType.BLANK:
+            return self.question.answer_display
         return "".join(sorted(self.shown_answer, key=OPTION_LABELS.index))
 
     def options(self) -> list[tuple[str, str]]:
@@ -122,8 +132,18 @@ class PracticeItem:
             return {selected} if selected else set()
         return set(selected)
 
+    def _as_blank_list(self, selected) -> list[str]:
+        if selected is None:
+            return []
+        if isinstance(selected, str):
+            return [selected]
+        return [str(v or "") for v in selected]
+
     def judge(self, selected: "Iterable[str] | bool | None") -> bool:
-        """判题。可传显示字母集合（或判断题 bool）；多选要求集合完全相等。"""
+        """判题。选择题传显示字母集合（或判断题 bool），填空题传字符串列表/字符串。"""
+        if self.qtype is QType.BLANK:
+            vals = self._as_blank_list(selected)
+            return judge_blank_answers(vals, self.blank_answers)
         if selected is None:
             return False
         if isinstance(selected, str):
@@ -140,6 +160,11 @@ class PracticeItem:
 
     def selected_text(self, selected: "Iterable[str] | bool | None") -> str:
         """把用户的作答渲染为可读文本（用于反馈与错题本）。"""
+        if self.qtype is QType.BLANK:
+            vals = self._as_blank_list(selected)
+            if not vals or not any(v.strip() for v in vals):
+                return "（未作答）"
+            return "；".join(v.strip() or "（空）" for v in vals)
         letters = self._as_letters(selected)
         if not letters:
             return "（未作答）"
@@ -155,7 +180,7 @@ class PracticeItem:
 
     def answer_text(self) -> str:
         """正确答案的可读文本（含选项内容）。"""
-        if self.qtype is QType.JUDGE:
+        if self.qtype in (QType.JUDGE, QType.BLANK):
             return self.answer_display()
         return "；".join(f"{lab}. {txt}" for lab, txt in
                          ((lab, self.texts[OPTION_LABELS.index(lab)]) for lab in
@@ -183,6 +208,12 @@ def build_item(question: Question, rng: random.Random, shuffle: bool) -> Practic
     * 选择题：``shuffle`` 为真且非「定」题时打乱选项并重映射答案；
     * 「定」题与判断题**永不打乱**。
     """
+    if question.qtype is QType.BLANK:
+        return PracticeItem(
+            question=question,
+            blank_answers=[list(g) for g in question.blank_answers],
+            shuffled=False,
+        )
     if question.qtype is QType.JUDGE:
         return PracticeItem(
             question=question, order=[0, 1], labels=["A", "B"], texts=["正确", "错误"],
@@ -542,7 +573,7 @@ class ExamSession:
             shuffle = (shuffle_single if q.qtype is QType.SINGLE
                        else shuffle_multiple if q.qtype is QType.MULTIPLE else False)
             self.items.append(build_item(q, self._rng, shuffle))
-        self.answers: dict[int, set[str]] = {}
+        self.answers: dict[int, object] = {}
         self.submitted = False
         self.result: "ExamResult | None" = None
 
@@ -559,7 +590,10 @@ class ExamSession:
         return self.items[index]
 
     def answered(self, index: int) -> bool:
-        return bool(self.answers.get(index))
+        val = self.answers.get(index)
+        if isinstance(val, list):
+            return any(str(s).strip() for s in val)
+        return bool(val)
 
     def set_answer(self, index: int, letters: Iterable[str]) -> None:
         if self.submitted:
@@ -567,6 +601,15 @@ class ExamSession:
         value = set(letters)
         if value:
             self.answers[index] = value
+        else:
+            self.answers.pop(index, None)
+
+    def set_blank_answer(self, index: int, values: Sequence[str]) -> None:
+        if self.submitted:
+            return
+        cleaned = [str(v or "").strip() for v in values]
+        if any(cleaned):
+            self.answers[index] = cleaned
         else:
             self.answers.pop(index, None)
 
@@ -604,8 +647,14 @@ class ExamSession:
         pairs: list[tuple[Question, bool]] = []
 
         for i, item in enumerate(self.items):
-            selected = self.answers.get(i, set())
-            is_unanswered = not selected
+            if item.qtype is QType.BLANK:
+                raw_ans = self.answers.get(i, [])
+                selected = list(raw_ans) if isinstance(raw_ans, list) else []
+                is_unanswered = not any(str(v).strip() for v in selected)
+            else:
+                raw_ans = self.answers.get(i, set())
+                selected = set(raw_ans) if isinstance(raw_ans, set) else set()
+                is_unanswered = not selected
             ok = (not is_unanswered) and item.judge(selected)
             if is_unanswered:
                 unanswered_n += 1
@@ -654,7 +703,7 @@ class ExamSession:
         return self.result
 
     def paper_blueprint_dict(self) -> dict:
-        bp = PaperBlueprint(0, 0, 0)          # 从 0 开始计数，不能沿用默认 20/10/10
+        bp = PaperBlueprint(0, 0, 0, 0)       # 从 0 开始计数，不能沿用默认 20/10/10/0
         for it in self.items:
             bp.set(it.qtype, bp.get(it.qtype) + 1)
         return bp.to_dict()

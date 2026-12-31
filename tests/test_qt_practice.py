@@ -349,5 +349,70 @@ def page_feedback_kind(page) -> str:
     return str(page.feedback_label.property("state"))
 
 
+@unittest.skipUnless(HAVE_QT, SKIP_REASON)
+class TestBlankPracticePage(QtTestCase):
+    """填空题练习页渲染、输入不丢焦点、判分着色与查看答案测试。"""
+
+    def setUp(self):
+        super().setUp()
+        from paperdrill.models import Question
+
+        self.blank_qs = [
+            Question(
+                qid="blank-1", qtype=QType.BLANK,
+                stem="TCP 首部固定（ ）字节，选项最多（ ）字节。",
+                blank_answers=[["20"], ["40"]], analysis="TCP 首部结构", src_row=1,
+            ),
+            Question(
+                qid="blank-2", qtype=QType.BLANK,
+                stem="远程登录工作模式是（ ）模式。",
+                blank_answers=[["C/S", "客户/服务器"]], analysis="", src_row=2,
+            ),
+        ]
+        self.ctrl = self.controller(questions=make_questions(3) + self.blank_qs)
+        self.page = PracticePage(self.ctrl, LIGHT)
+        self.addCleanup(self.page.deleteLater)
+        self.ctrl.set_scope(Scope.BLANK)
+        self.page.refresh(self.ctrl.state)
+
+    def test_scope_control_includes_blank(self):
+        self.assertEqual(self.page.scope_control.current(), Scope.BLANK.value)
+        self.assertEqual(self.page.pos_label.text(), "第 1 / 2 题")
+        self.assertEqual(self.page.type_badge.text(), QType.BLANK.value)
+        self.assertEqual(len(self.page.blank_edits), 2)
+        self.assertTrue(self.page.submit_button.isEnabled())
+
+    def test_typing_keeps_edits_and_submits(self):
+        e0, e1 = self.page.blank_edits
+        e0.setText("20")
+        e1.setText("99")
+        process_events()
+        # 打字不应重建 QLineEdit
+        self.assertIs(self.page.blank_edits[0], e0)
+        self.assertEqual(self.ctrl.state.blank_inputs, ["20", "99"])
+        self.page.submit_button.click()
+        process_events()
+        self.assertTrue(self.ctrl.state.answered)
+        self.assertEqual(self.page.feedback_label.property("state"), "wrong")
+        self.assertIn("20；40", self.page.feedback_label.text())
+        self.assertTrue(all(e.isReadOnly() for e in self.page.blank_edits))
+        self.assertFalse(self.page.submit_button.isEnabled())
+
+    def test_correct_blank_marks_correct(self):
+        self.ctrl.advance()
+        self.page.refresh(self.ctrl.state)
+        self.page.blank_edits[0].setText(" c/s ")
+        self.page.submit_button.click()
+        process_events()
+        self.assertEqual(self.page.feedback_label.property("state"), "correct")
+        self.assertIn("回答正确", self.page.feedback_label.text())
+
+    def test_reveal_blank_shows_reference(self):
+        self.page.reveal_button.click()
+        process_events()
+        self.assertEqual(self.page.feedback_label.property("state"), "reveal")
+        self.assertIn("20；40", self.page.feedback_label.text())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

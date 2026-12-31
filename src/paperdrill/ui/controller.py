@@ -15,8 +15,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+import os
 from pathlib import Path
-from typing import Iterable
+import sys
+from typing import Iterable, Sequence
 
 from PySide6.QtCore import QObject, Signal
 
@@ -32,11 +34,39 @@ from ..store import BankLibrary, ProgressStore, bank_key_of, progress_dir
 
 __all__ = [
     "MAX_SCAN_FILES", "PRACTICE_FEEDBACK_KINDS", "UiState", "PaperDrillController",
-    "scan_bank_folder", "quick_bank_info",
+    "scan_bank_folder", "quick_bank_info", "app_executable_dir",
 ]
 
 
 MAX_SCAN_FILES = 500          # 扫描文件夹时最多收录多少个题库文件（防止误选超大目录）
+
+# 自动扫描 exe 同目录题库时的格式优先级与大小上限（避免把大文件或说明文档当题库解析）
+_NEARBY_SUFFIX_ORDER = {
+    ".xlsx": 0, ".xlsm": 1, ".docx": 2, ".docm": 3,
+    ".pdf": 4, ".json": 5, ".csv": 6, ".txt": 7,
+}
+_NEARBY_MAX_BYTES = 30 * 1024 * 1024
+_DEFAULT_BLUEPRINT_QUOTAS = {
+    "single": 20, "multiple": 10, "judge": 10, "blank": 20,
+}
+
+
+def app_executable_dir() -> "Path | None":
+    """打包为单文件 exe 时返回可执行文件所在目录；源码/测试运行返回 None。"""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return None
+
+
+def _norm_bank_path(path: "str | Path") -> str:
+    """归一化题库路径用于判重（忽略大小写与相对写法）。"""
+    raw = str(path or "").strip().strip('"')
+    if not raw:
+        return ""
+    try:
+        return os.path.normcase(str(Path(raw).resolve()))
+    except OSError:
+        return os.path.normcase(raw)
 
 # 练习反馈的类型（界面据此选择配色）
 PRACTICE_FEEDBACK_KINDS = ("idle", "info", "correct", "wrong", "reveal", "empty")
@@ -109,6 +139,7 @@ class UiState:
     session: "PracticeSession | None" = None
     answered: bool = False                     # 当前题是否刚被判定（答题后锁定）
     selection: set = field(default_factory=set)  # 当前选中/勾选的字母
+    blank_inputs: list = field(default_factory=list)  # 填空题当前输入
     feedback: str = ""
     feedback_kind: str = "idle"
     analysis_text: str = ""
@@ -133,10 +164,13 @@ class UiState:
     exam_index: int = 0
     exam_view: str = "config"                  # config | taking | result
     blueprint: "Blueprint" = field(default_factory=Blueprint)
-    scores: dict = field(default_factory=lambda: {"single": 1.0, "multiple": 2.0, "judge": 1.0})
+    scores: dict = field(default_factory=lambda: {
+        "single": 1.0, "multiple": 2.0, "judge": 1.0, "blank": 1.0
+    })
     round_auto: bool = True
     round_length: int = 0
     record_exam_progress: bool = True
+    exam_auto_next: bool = False
 
     # ---- 运行期提示
     save_error: str = ""
@@ -175,6 +209,7 @@ class PaperDrillController(QObject):
     state_changed = Signal()
     practice_changed = Signal()
     exam_changed = Signal()
+    exam_progress_changed = Signal()       # 考试打字时只更新计数/题号格，不重建输入框丢焦点
     paper_changed = Signal()
     stats_changed = Signal()
     library_changed = Signal()
@@ -185,14 +220,17 @@ class PaperDrillController(QObject):
                  settings_path: "Path | None" = None,
                  progress_root: "Path | None" = None,
                  library: "BankLibrary | None" = None,
-                 parent: "QObject | None" = None) -> None:
+                 parent: "QObject | None" = None,
+                 nearby_dir: "Path | None" = None) -> None:
         super().__init__(parent)
         self._settings_path = Path(settings_path) if settings_path else None
         self.settings = settings if settings is not None else AppSettings.load(self._settings_path)
         self._progress_root = Path(progress_root) if progress_root else None
+        self._nearby_dir = Path(nearby_dir) if nearby_dir else None
         self.state = UiState()
         self.library = library if library is not None else BankLibrary.load()
         self._auto_next_seq = 0
+        self._exam_auto_next_seq = 0
 
         # 从设置恢复界面偏好
         st = self.state
@@ -203,11 +241,12 @@ class PaperDrillController(QObject):
         st.show_analysis = bool(self.settings.show_analysis)
         st.auto_next = bool(self.settings.auto_next_on_correct)
         st.blueprint = Blueprint(int(self.settings.paper_single), int(self.settings.paper_multiple),
-                                 int(self.settings.paper_judge))
+                                 int(self.settings.paper_judge), int(self.settings.paper_blank))
         st.scores = self.settings.scores()
         st.round_auto = bool(self.settings.round_auto)
         st.round_length = int(self.settings.round_length or 0)
         st.record_exam_progress = bool(self.settings.record_exam_progress)
+        st.exam_auto_next = bool(getattr(self.settings, "exam_auto_next", False))
 
     # ================================================================ 设置
     @property
@@ -236,14 +275,17 @@ class PaperDrillController(QObject):
         s.show_analysis = bool(st.show_analysis)
         s.auto_next_on_correct = bool(st.auto_next)
         s.record_exam_progress = bool(st.record_exam_progress)
+        s.exam_auto_next = bool(st.exam_auto_next)
         s.paper_single = int(st.blueprint.single)
         s.paper_multiple = int(st.blueprint.multiple)
         s.paper_judge = int(st.blueprint.judge)
+        s.paper_blank = int(st.blueprint.blank)
         s.round_auto = bool(st.round_auto)
         s.round_length = int(st.round_length or 0)
         s.score_single = float(st.scores.get("single", 1.0))
         s.score_multiple = float(st.scores.get("multiple", 2.0))
         s.score_judge = float(st.scores.get("judge", 1.0))
+        s.score_blank = float(st.scores.get("blank", 1.0))
         try:
             s.save(self._settings_path)
         except Exception:
@@ -287,6 +329,8 @@ class PaperDrillController(QObject):
             return False
 
         st = self.state
+        prev_bank_path = st.bank_path or self.settings.bank_path
+        is_new_bank = _norm_bank_path(prev_bank_path) != _norm_bank_path(raw)
         st.bank = result
         st.bank_path = raw
         try:
@@ -301,6 +345,7 @@ class PaperDrillController(QObject):
                 self.progress_dir)
             self._emit_status(f"读取原有进度时出现问题，已按空进度继续：{exc}")
         self._renormalize()
+        self._adapt_blueprint_for_bank(is_new_bank)
         self._check_save_error()
         # 首次导入时也立刻落一份进度文件：既是"进度自动保留"的语义，
         # 也让「进度管理」页能马上看到这个题库。
@@ -332,6 +377,8 @@ class PaperDrillController(QObject):
         st.mode = session.mode
         st.shuffle_single = session.shuffle_single
         st.shuffle_multiple = session.shuffle_multiple
+        self._auto_next_seq += 1
+        self._exam_auto_next_seq += 1
         st.round = None
         st.round_used_labels = set()
         st.exam = None
@@ -374,6 +421,84 @@ class PaperDrillController(QObject):
         """题库库中最近可用（文件仍存在）的题库。"""
         return self.library.most_recent()
 
+    def nearby_dir(self) -> "Path | None":
+        """返回自动扫描同目录题库的目录（打包版为 exe 所在目录，源码版默认 None）。"""
+        if self._nearby_dir is not None:
+            return self._nearby_dir
+        return app_executable_dir()
+
+    def _iter_nearby_candidates(self) -> list[Path]:
+        folder = self.nearby_dir()
+        if folder is None or not folder.is_dir():
+            return []
+        candidates: list[tuple[tuple[int, float, str], Path]] = []
+        try:
+            entries = list(folder.iterdir())
+        except OSError:
+            return []
+        for entry in entries:
+            try:
+                if not entry.is_file() or entry.name.startswith("~$"):
+                    continue
+                suffix = entry.suffix.lower()
+                if suffix not in SUPPORTED_SUFFIXES:
+                    continue
+                stat = entry.stat()
+                if stat.st_size <= 0 or stat.st_size > _NEARBY_MAX_BYTES:
+                    continue
+                key = (_NEARBY_SUFFIX_ORDER.get(suffix, 99), -float(stat.st_mtime), entry.name.lower())
+                candidates.append((key, entry))
+            except OSError:
+                continue
+        candidates.sort(key=lambda item: item[0])
+        return [p for _, p in candidates]
+
+    def discover_nearby_banks(self, *, only_unseen: bool = False) -> list[tuple[Path, str, int]]:
+        """扫描同目录下可识别的题库文件，返回 ``[(路径, 显示名, 题数)]``。"""
+        found: list[tuple[Path, str, int]] = []
+        for candidate in self._iter_nearby_candidates():
+            if only_unseen and self.library.get(candidate) is not None:
+                continue
+            name, total = quick_bank_info(candidate)
+            if total > 0:
+                found.append((candidate, name, total))
+        return found
+
+    def _adapt_blueprint_for_bank(self, is_new_bank: bool) -> bool:
+        """按当前题库实际题型自动适配模拟卷配额。
+
+        * 题库没有的题型 → 归零（避免生成试卷报错）；
+        * 配额超过该题型可用题数 → 夹紧到可用题数；
+        * 切换到新题库且某题型当前配额为 0（如默认配置里 ``paper_blank=0``）→
+          启用默认配额（单选 20 / 多选 10 / 判断 10 / 填空 20，不超过可用题数）；
+        * 重开同一个题库 → 保留用户手动调过的 0 配额，不强行改回。
+        """
+        stats = self.bank_stats()
+        bp = self.state.blueprint
+        new_vals: dict[str, int] = {}
+        for key in ("single", "multiple", "judge", "blank"):
+            avail = int(stats.get(key, 0) or 0)
+            cur = int(getattr(bp, key, 0) or 0)
+            if avail <= 0:
+                new_val = 0
+            elif cur <= 0:
+                new_val = min(_DEFAULT_BLUEPRINT_QUOTAS[key], avail) if is_new_bank else 0
+            elif cur > avail:
+                new_val = avail
+            else:
+                new_val = cur
+            new_vals[key] = new_val
+        if sum(new_vals.values()) == 0:
+            for key in ("single", "multiple", "judge", "blank"):
+                avail = int(stats.get(key, 0) or 0)
+                if avail > 0:
+                    new_vals[key] = min(_DEFAULT_BLUEPRINT_QUOTAS[key], avail)
+        target = (new_vals["single"], new_vals["multiple"], new_vals["judge"], new_vals["blank"])
+        if target != (bp.single, bp.multiple, bp.judge, bp.blank):
+            self.state.blueprint = Blueprint(*target)
+            return True
+        return False
+
     # ---------------------------------------------------------------- 删减维护
     def _renormalize(self) -> None:
         """题库换版后清理已失效的删减/记录（题目已不存在）。"""
@@ -391,6 +516,7 @@ class PaperDrillController(QObject):
         st = self.state
         st.answered = False
         st.selection = set()
+        st.blank_inputs = []
         st.feedback = text
         st.feedback_kind = kind
         st.analysis_text = ""
@@ -520,12 +646,38 @@ class PaperDrillController(QObject):
         st.selection = {letter}
         return self.submit()
 
+    def set_blank_inputs(self, values: Sequence[str]) -> None:
+        """静默更新练习页填空输入（不发全量刷新，避免输入框丢焦点）。"""
+        self.state.blank_inputs = [str(v or "") for v in values]
+
     def submit(self) -> "AnswerResult | None":
-        """提交当前答案（多选必须显式提交；单选/判断通常已由点选触发）。"""
+        """提交当前答案（多选与填空必须显式提交；单选/判断通常已由点选触发）。"""
         st = self.state
         item = self.current_item()
         if item is None or st.answered:
             return None
+        if item.qtype is QType.BLANK:
+            values = [str(v or "") for v in st.blank_inputs]
+            if not any(v.strip() for v in values):
+                self._emit_status("请先填写答案。")
+                return None
+            result = st.session.submit(values)
+            round_counts = st.round_results.setdefault(item.question.fingerprint, [0, 0])
+            round_counts[0 if result.correct else 1] += 1
+            st.answered = True
+            st.blank_inputs = list(values)
+            st.feedback, st.feedback_kind = self._feedback_of(item, result)
+            st.analysis_text = self._analysis_of(item)
+            self._save_position()
+            self._check_save_error()
+            self._refresh_all(raise_practice=True)
+            if st.auto_next:
+                if result.correct:
+                    self._schedule_auto_next()
+                else:
+                    base = max(0, int(getattr(self.settings, "auto_next_delay_ms", 700) or 0))
+                    self._schedule_auto_next(delay_ms=max(1400, base))
+            return result
         selected = set(st.selection)
         if not selected:
             self._emit_status("请至少勾选一个选项。" if item.qtype is QType.MULTIPLE
@@ -541,8 +693,12 @@ class PaperDrillController(QObject):
         self._save_position()
         self._check_save_error()
         self._refresh_all(raise_practice=True)
-        if result.correct:
-            self._schedule_auto_next()
+        if st.auto_next:
+            if result.correct:
+                self._schedule_auto_next()
+            else:
+                base = max(0, int(getattr(self.settings, "auto_next_delay_ms", 700) or 0))
+                self._schedule_auto_next(delay_ms=max(1400, base))
         return result
 
     def reveal(self) -> bool:
@@ -553,6 +709,7 @@ class PaperDrillController(QObject):
             return False
         st.answered = True
         st.selection = set()          # 看答案不算作答：别把未提交的勾选画成红叉（P3-2）
+        st.blank_inputs = []
         st.feedback = f"正确答案：{item.answer_display()}（已跳过作答）"
         st.feedback_kind = "reveal"
         st.analysis_text = self._analysis_of(item)
@@ -563,8 +720,8 @@ class PaperDrillController(QObject):
         """作废待执行的「答对自动下一题」（离开练习页/打开对话框时调用）。"""
         self._auto_next_seq += 1
 
-    def _schedule_auto_next(self) -> None:
-        """答对且开启自动下一题时，延迟跳题；通过序号作废被后续操作取代的跳转。"""
+    def _schedule_auto_next(self, delay_ms: "int | None" = None) -> None:
+        """答完且开启自动下一题时，延迟跳题；通过序号作废被后续操作取代的跳转。"""
         st = self.state
         if not st.auto_next:
             return
@@ -580,7 +737,8 @@ class PaperDrillController(QObject):
             if not self.advance():
                 self._emit_status("本轮已完成 ✔ 可切换「错题重练」或去「模拟考试」检验")
 
-        delay = max(0, int(getattr(self.settings, "auto_next_delay_ms", 700) or 0))
+        delay = (max(0, int(delay_ms)) if delay_ms is not None
+                 else max(0, int(getattr(self.settings, "auto_next_delay_ms", 700) or 0)))
         QTimerSingleShot(delay, _tick)
 
     def advance(self) -> bool:
@@ -648,12 +806,16 @@ class PaperDrillController(QObject):
         record = st.session.current_record() if st.session else None
         st.answered = False
         st.selection = set()
+        st.blank_inputs = []
         st.analysis_text = ""
         if record is not None and record.done:
             mark = "✔ 上次回答正确" if record.last == "right" else "✘ 上次回答错误"
             times = f"，共作答 {record.attempts} 次" if record.attempts else ""
             st.feedback = f"{mark}{times}　可重新作答；点「不会，看答案」可直接看答案"
             st.feedback_kind = "info"
+        elif item.qtype is QType.BLANK:
+            st.feedback = f"请填写答案（共 {max(1, item.blank_count)} 空，填好后点提交或按 Enter）"
+            st.feedback_kind = "idle"
         else:
             st.feedback = "请作答（单选/判断点选即判，多选勾选后提交）"
             st.feedback_kind = "idle"
@@ -669,6 +831,7 @@ class PaperDrillController(QObject):
             text = "没有可练习的题目，请更换范围或模式。"
         st.answered = True
         st.selection = set()
+        st.blank_inputs = []
         st.feedback = text
         st.feedback_kind = "empty"
         st.analysis_text = ""
@@ -771,7 +934,8 @@ class PaperDrillController(QObject):
         cut_note = f"　｜　已删减 {cut} 题" if cut else ""
         live = self.stats()
         return (f"共 {s['total']} 题：单选 {s['single']}、多选 {s['multiple']}、"
-                f"判断 {s['judge']}；含固定顺序题 {s['fixed']} 道{cut_note}"
+                f"判断 {s['judge']}、填空 {s.get('blank', 0)}；"
+                f"含固定顺序题 {s['fixed']} 道{cut_note}"
                 f"　｜　已练 {live['done']} 题　正确率 {live['accuracy'] * 100:.1f}%　"
                 f"错题 {live['wrong_book']} 道")
 
@@ -799,21 +963,24 @@ class PaperDrillController(QObject):
         }
 
     # ================================================================ 试卷
-    def set_blueprint(self, single: int, multiple: int, judge: int) -> None:
+    def set_blueprint(self, single: int, multiple: int, judge: int, blank: int = 0) -> None:
         st = self.state
         st.blueprint = Blueprint(max(0, min(10_000, int(single))),
                                  max(0, min(10_000, int(multiple))),
-                                 max(0, min(10_000, int(judge))))
+                                 max(0, min(10_000, int(judge))),
+                                 max(0, min(10_000, int(blank))))
         self.save_settings()
         self.paper_changed.emit()
         self.state_changed.emit()
 
     def set_scores(self, single: "float | str", multiple: "float | str",
-                   judge: "float | str") -> None:
+                   judge: "float | str", blank: "float | str | None" = None) -> None:
         st = self.state
+        cur_blank = st.scores.get("blank", 1.0)
         st.scores = {"single": _float_value(single, 1.0),
                      "multiple": _float_value(multiple, 2.0),
-                     "judge": _float_value(judge, 1.0)}
+                     "judge": _float_value(judge, 1.0),
+                     "blank": _float_value(blank, cur_blank) if blank is not None else float(cur_blank)}
         self.save_settings()
         self.paper_changed.emit()
         self.state_changed.emit()
@@ -833,7 +1000,7 @@ class PaperDrillController(QObject):
         bp = self.state.blueprint
         sc = self.state.scores
         return (bp.single * sc.get("single", 1.0) + bp.multiple * sc.get("multiple", 2.0)
-                + bp.judge * sc.get("judge", 1.0))
+                + bp.judge * sc.get("judge", 1.0) + bp.blank * sc.get("blank", 1.0))
 
     def min_round_length(self) -> int:
         questions = self.active_questions()
@@ -858,6 +1025,8 @@ class PaperDrillController(QObject):
             parts.append(f"多选 {stats['multiple']}÷{bp.multiple}={-(-stats['multiple'] // bp.multiple)}张")
         if bp.judge > 0:
             parts.append(f"判断 {stats['judge']}÷{bp.judge}={-(-stats['judge'] // bp.judge)}张")
+        if bp.blank > 0:
+            parts.append(f"填空 {stats.get('blank', 0)}÷{bp.blank}={-(-stats.get('blank', 0) // bp.blank)}张")
         return f"覆盖题库全部题目需 {self.min_round_length()} 张/轮（" + "，".join(parts) + "）"
 
     def generate_round(self, force: bool = False) -> "PaperRound | None":
@@ -881,6 +1050,7 @@ class PaperDrillController(QObject):
         except Exception as exc:
             self._emit_status(f"生成失败：{exc}")
             return None
+        self._exam_auto_next_seq += 1
         st.round = rnd
         st.round_used_labels = set()
         st.exam = None
@@ -901,7 +1071,10 @@ class PaperDrillController(QObject):
         rnd = self.state.round
         if rnd is None:
             return "尚未生成试卷"
-        names = {QType.SINGLE.key: "单选", QType.MULTIPLE.key: "多选", QType.JUDGE.key: "判断"}
+        names = {
+            QType.SINGLE.key: "单选", QType.MULTIPLE.key: "多选",
+            QType.JUDGE.key: "判断", QType.BLANK.key: "填空",
+        }
         parts = [f"{names.get(k, k)} {seen}/{total}" for k, (seen, total) in rnd.coverage.items()]
         text = "✔ " + rnd.summary() + "（" + "，".join(parts) + f"）　随机种子 {rnd.seed}"
         if rnd.warnings:
@@ -951,6 +1124,7 @@ class PaperDrillController(QObject):
         except Exception as exc:
             self._emit_status(f"开始考试失败：{exc}")
             return False
+        self._exam_auto_next_seq += 1
         st.exam_index = 0
         st.exam_result = None
         st.exam_view = "taking"
@@ -991,12 +1165,64 @@ class PaperDrillController(QObject):
         exam = self.state.exam
         if exam is None:
             return set()
-        return set(exam.answers.get(self.state.exam_index, set()))
+        val = exam.answers.get(self.state.exam_index)
+        return set(val) if isinstance(val, set) else set()
+
+    def exam_blank_inputs(self) -> list[str]:
+        exam = self.state.exam
+        if exam is None:
+            return []
+        val = exam.answers.get(self.state.exam_index)
+        return list(val) if isinstance(val, list) else []
+
+    def exam_set_blank(self, values: Sequence[str]) -> None:
+        st = self.state
+        if st.exam is None or st.exam.submitted:
+            return
+        st.exam.set_blank_answer(st.exam_index, list(values))
+        # 只发轻量进度信号，避免触发 state_changed 重建 QLineEdit 导致输入丢焦点
+        self.exam_progress_changed.emit()
+
+    def set_exam_auto_next(self, enabled: bool) -> None:
+        self.state.exam_auto_next = bool(enabled)
+        self.settings.exam_auto_next = bool(enabled)
+        if not enabled:
+            self._exam_auto_next_seq += 1
+        self.save_settings()
+        self.state_changed.emit()
+
+    def cancel_exam_auto_next(self) -> None:
+        """作废待执行的模拟考试自动跳题。"""
+        self._exam_auto_next_seq += 1
+
+    def _schedule_exam_auto_next(self, delay_ms: int = 250) -> None:
+        st = self.state
+        if not st.exam_auto_next or st.exam is None or st.exam.submitted:
+            return
+        self._exam_auto_next_seq += 1
+        seq = self._exam_auto_next_seq
+        origin_index = st.exam_index
+
+        def _tick() -> None:
+            if seq != self._exam_auto_next_seq:
+                return
+            st_now = self.state
+            if (st_now.exam is None or st_now.exam.submitted
+                    or st_now.exam_view != "taking"
+                    or st_now.exam_index != origin_index):
+                return
+            if origin_index + 1 < st_now.exam.total:
+                self.exam_goto(origin_index + 1)
+            else:
+                self._emit_status("已是最后一题，可检查后按 F9 或点「交卷」提交")
+
+        QTimerSingleShot(max(0, int(delay_ms)), _tick)
 
     def exam_goto(self, index: int) -> bool:
         st = self.state
         if st.exam is None:
             return False
+        self._exam_auto_next_seq += 1
         st.exam_index = max(0, min(int(index), st.exam.total - 1))
         self.exam_changed.emit()
         self.state_changed.emit()
@@ -1009,6 +1235,7 @@ class PaperDrillController(QObject):
         st.exam.set_answer(st.exam_index, {str(letter).upper()})
         self.exam_changed.emit()
         self.state_changed.emit()
+        self._schedule_exam_auto_next()
 
     def exam_toggle(self, letter: str) -> None:
         st = self.state
@@ -1022,12 +1249,14 @@ class PaperDrillController(QObject):
         st = self.state
         if st.exam is None or st.exam.submitted:
             return
+        self._exam_auto_next_seq += 1
         st.exam.clear_answer(st.exam_index)
         self.exam_changed.emit()
         self.state_changed.emit()
 
     def submit_exam(self) -> "ExamResult | None":
         st = self.state
+        self._exam_auto_next_seq += 1
         if st.exam is None:
             self._emit_status("当前没有进行中的模拟考试。")
             return None
@@ -1145,6 +1374,8 @@ class PaperDrillController(QObject):
         if not (fingerprint and st.session.goto_question_fp(fingerprint)):
             if not st.session.empty:
                 st.session.cursor = 0
+        self._auto_next_seq += 1
+        self._exam_auto_next_seq += 1
         st.round = None
         st.round_used_labels = set()
         st.exam = None
@@ -1191,6 +1422,8 @@ class PaperDrillController(QObject):
             self._emit_status(f"⚠ 进度未能重置：{st.save_error}")
             return False
         # 同时清空界面上的"旧考试/旧试卷"，否则成绩页会继续显示已被清掉的分数
+        self._auto_next_seq += 1
+        self._exam_auto_next_seq += 1
         st.round = None
         st.round_used_labels = set()
         st.exam = None

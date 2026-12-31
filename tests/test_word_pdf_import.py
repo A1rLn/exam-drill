@@ -199,6 +199,184 @@ class TestTextParser(unittest.TestCase):
         self.assertEqual(len(qs), 1)
         self.assertFalse(qs[0].judge_answer)
 
+    def test_single_answer_with_option_text_not_treated_as_multiple(self):
+        """单选答案附带选项正文（含 ICMP/TCP/ARP/A) 和 C) 等字母）时不得误判为多选。"""
+        qs, issues, meta = parse([
+            "第一部分：单选题",
+            "1. Ping 用户命令是利用（ ）报文来测试目的端主机的可达性。",
+            "A. ICMP 重定向", "B. ICMP 请求/应答", "C. ICMP 差错", "D. ICMP 源抑制",
+            "【答案】 B. ICMP 请求/应答",
+            "2. 为 HTTP 协议保留的端口号为（ ）。",
+            "A. UDP 的 25 端口", "B. TCP 的 25 端口", "C. UDP 的 80 端口", "D. TCP 的 80 端口",
+            "【答案】 D. TCP 的 80 端口",
+            "3. TCP/IP 协议中负责将 IP 地址转换为物理地址的协议是（ ）。",
+            "A. RARP", "B. ARP", "C. IP", "D. ICMP",
+            "【答案】 B. ARP",
+            "4. 下列哪一项描述了网络体系结构中的分层概念？（ ）",
+            "A. 保持网络灵活且易于修改", "B. 所有体系结构相同", "C. 把相关功能组合在一层中", "D. A) 和 C)",
+            "【答案】 D. A) 和 C)",
+            "5. 关于 TCP/IP 与 OSI 参考模型的关系，下列说法不正确的是（ ）。",
+            "A. 传输层对应传输层", "B. 应用层汇集会话层、表示层和应用层",
+            "C. 互联层包括网络层", "D. TCP/IP主机-网络层对应OSI开放系统互联参考模型的物理层",
+            "【答案】 D. TCP/IP主机-网络层对应OSI开放系统互联参考模型的物理层",
+            "6. 下列关于 10 Gb/s 以太网的说法，错误的是（ ）。",
+            "A. 保留传统帧长", "B. 帧格式与 10Mb/s 相同", "C. 只工作在全双工方式",
+            "D. 10Gb/s以太网只是将千兆以太网的速率简单地提高到10倍",
+            "【答案】 D. 10Gb/s以太网只是将千兆以太网的速率简单地提高到10倍",
+        ])
+        self.assertEqual(issues, [])
+        self.assertEqual(meta["warnings"], [])
+        self.assertEqual(len(qs), 6)
+        for q, expected in zip(qs, ["B", "D", "B", "D", "D", "D"], strict=True):
+            self.assertIs(q.qtype, QType.SINGLE)
+            self.assertEqual(q.answer_letters, [expected])
+
+    def test_judge_checkmark_and_multi_letter_answers_preserved(self):
+        """判断题 ✓/✗ 文字答案与纯多字母多选答案（A、B、C / A.B.C / BC（定））不受影响。"""
+        qs, issues, meta = parse([
+            "第二部分：判断题",
+            "1. 属于同一个网络上的所有主机，都必须有相同的网络号。",
+            "【答案】 ✓ 正确",
+            "2. UDP 报文首部中包含了源和目的 IP 地址。",
+            "【答案】 ✗ 错误",
+            "第三部分：多选题",
+            "1. 以下属于网络层的有（ ）。",
+            "A. IP", "B. ICMP", "C. ARP", "D. HTTP",
+            "【答案】 A、B、C",
+            "2. 另一道多选题（ ）。",
+            "A. 甲", "B. 乙", "C. 丙", "D. 丁",
+            "【答案】 A.B.C",
+            "3. 固定顺序多选题（ ）。",
+            "A. 一", "B. 二", "C. 三", "D. 四",
+            "【答案】 BC（定）",
+        ])
+        self.assertEqual(issues, [])
+        self.assertEqual(meta["warnings"], [])
+        self.assertEqual(len(qs), 5)
+        self.assertIs(qs[0].qtype, QType.JUDGE)
+        self.assertTrue(qs[0].judge_answer)
+        self.assertIs(qs[1].qtype, QType.JUDGE)
+        self.assertFalse(qs[1].judge_answer)
+        self.assertIs(qs[2].qtype, QType.MULTIPLE)
+        self.assertEqual(qs[2].answer_letters, ["A", "B", "C"])
+        self.assertIs(qs[3].qtype, QType.MULTIPLE)
+        self.assertEqual(qs[3].answer_letters, ["A", "B", "C"])
+        self.assertIs(qs[4].qtype, QType.MULTIPLE)
+        self.assertEqual(qs[4].answer_letters, ["B", "C"])
+        self.assertTrue(qs[4].fixed_order)
+
+    def test_blank_section_full_features_and_skip_short_calc(self):
+        """填空题：单空/多空、等效写法、保留 TCP/IP 等斜杠、折行答案、字母开头答案；跳过简答/计算。"""
+        qs, issues, meta = parse([
+            "第三部分：填空题",
+            "1. （ ）拓扑结构由单根电缆组成。",
+            "【答案】 总线型",
+            "2. CSMA/CD 协议的中文名称为（ ）协议。",
+            "【答案】 载波监听多点接入/碰撞检测",
+            "3. Internet 所采用的协议是（ ），其前身是（ ）。",
+            "【答案】 TCP/IP ； ARPANET",
+            "4. ICMP 报文的两类报文分别是（ ）和（ ）。",
+            "【答案】 差错报告报文、询问报文",
+            "5. IP 地址 21.12.240.17 的网络类别是（ ）类，主机号是（ ）。",
+            "【答案】 A；12.240.17",
+            "6. 在 TCP/IP 协议簇中，UDP 协议工作在（ ）。",
+            "【答案】 传输层协议 / 传输层 / 运输层",
+            "7. 在因特网中，远程登录系统采用的工作模式为（ ）模式。",
+            "【答案】 C/S",
+            "8. 防火墙技术可分为两类：（ ）和（ ）。",
+            "【答案】 应用层防火墙 / 网络层防火墙 / 网络层防火墙技术；",
+            "网络层防火墙 / 网络层防火墙技术 / 应用网关",
+            "9. 对于 10Mb/s 的端口，半双工端口带宽为（ ）。",
+            "【答案】 10Mb/s",
+            "第四部分：简答题",
+            "1. 简述网络性能指标带宽。",
+            "【答案】 带宽包含两种含义……",
+            "第五部分：计算与综合大题",
+            "1. 已知某信道带宽 50kHz……",
+            "【答案】 300kb/s",
+        ])
+        self.assertEqual(issues, [])
+        self.assertEqual(len(qs), 9)
+        for q in qs:
+            self.assertIs(q.qtype, QType.BLANK)
+        self.assertEqual(qs[0].blank_answers, [["总线型"]])
+        self.assertEqual(qs[1].blank_answers, [["载波监听多点接入/碰撞检测"]])
+        self.assertEqual(qs[2].blank_answers, [["TCP/IP"], ["ARPANET"]])
+        self.assertEqual(qs[3].blank_answers, [["差错报告报文"], ["询问报文"]])
+        self.assertEqual(qs[4].blank_answers, [["A"], ["12.240.17"]])
+        self.assertEqual(qs[5].blank_answers, [["传输层协议", "传输层", "运输层"]])
+        self.assertEqual(qs[6].blank_answers, [["C/S"]])
+        self.assertEqual(qs[7].blank_answers, [
+            ["应用层防火墙", "网络层防火墙", "网络层防火墙技术"],
+            ["网络层防火墙", "网络层防火墙技术", "应用网关"],
+        ])
+        self.assertEqual(qs[8].blank_answers, [["10Mb/s"]])
+
+    def test_blank_judge_and_excel_roundtrip_and_exam(self):
+        """填空题：判题容错、Excel 导入、Scope.BLANK、错题本与全覆盖组卷。"""
+        from paperdrill.bank_io import bank_stats, export_questions_to_xlsx
+        from paperdrill.models import judge_blank_answers
+        from paperdrill.paper import PaperBlueprint, generate_round
+        from paperdrill.practice import ExamSession, PracticeMode, PracticeSession, Scope
+        from paperdrill.store import BankProgress, ProgressStore
+
+        qs, issues, _ = parse([
+            "第三部分：填空题",
+            "1. 网卡的物理地址是（ ）。",
+            "【答案】 MAC 地址 / 物理地址",
+            "2. IP 地址的位数为（ ）位。",
+            "【答案】 32",
+            "3. TCP 首部固定（ ）字节，最大选项（ ）字节。",
+            "【答案】 20；40",
+            "4. 远程登录服务工作模式是（ ）。",
+            "【答案】 C/S",
+        ])
+        self.assertEqual(issues, [])
+        # 智能判题容错：大小写、空格、全半角、多写法
+        self.assertTrue(judge_blank_answers(["mac地址"], qs[0].blank_answers))
+        self.assertTrue(judge_blank_answers(["物理地址"], qs[0].blank_answers))
+        self.assertFalse(judge_blank_answers(["ip地址"], qs[0].blank_answers))
+        self.assertTrue(judge_blank_answers(["20； 40"], qs[2].blank_answers))
+        self.assertFalse(judge_blank_answers(["20", ""], qs[2].blank_answers))
+        self.assertTrue(judge_blank_answers(["c/s"], qs[3].blank_answers))
+
+        # Excel 导出再导入
+        with tempfile.TemporaryDirectory() as td:
+            xlsx = Path(td) / "blank.xlsx"
+            export_questions_to_xlsx(qs, xlsx)
+            loaded = load_bank(xlsx)
+            self.assertEqual(loaded.issues, [])
+            self.assertEqual(len(loaded.questions), 4)
+            self.assertEqual(bank_stats(loaded.questions)["blank"], 4)
+
+            # 独立练习与错题本
+            store = ProgressStore(BankProgress(bank_key="t", bank_name="t"), Path(td) / "prog")
+            sess = PracticeSession(loaded.questions, store, scope=Scope.BLANK)
+            self.assertEqual(sess.total, 4)
+            r1 = sess.submit(["错误答案"])
+            self.assertFalse(r1.correct)
+            self.assertTrue(r1.in_wrong_book)
+            wrong_sess = PracticeSession(loaded.questions, store, mode=PracticeMode.WRONG, scope=Scope.BLANK)
+            self.assertEqual(wrong_sess.total, 1)
+            r2 = wrong_sess.submit(["MAC地址"])
+            self.assertTrue(r2.correct)
+            self.assertFalse(r2.in_wrong_book)
+
+            # 含填空题一轮全覆盖组卷与考试评分
+            rnd = generate_round(loaded.questions, PaperBlueprint(0, 0, 0, 2), seed=42)
+            self.assertTrue(rnd.coverage_ok)
+            self.assertEqual(rnd.paper_count, 2)
+            self.assertEqual(rnd.coverage["blank"], (4, 4))
+            exam = ExamSession(rnd.papers[0], store, scores={"single": 1, "multiple": 2, "judge": 1, "blank": 2.5})
+            exam.set_blank_answer(0, [g[0] for g in exam.item(0).blank_answers])
+            exam.set_blank_answer(1, ["不对"])
+            res = exam.submit()
+            self.assertEqual(res.correct, 1)
+            self.assertEqual(res.wrong, 1)
+            self.assertAlmostEqual(res.score, 2.5)
+            self.assertAlmostEqual(res.full_score, 5.0)
+            self.assertEqual(res.per_type["blank"]["correct"], 1)
+
     def test_judge_answer_letter_follows_option_text(self):
         """判断题选项写成「错误;正确」时，字母答案必须按选项文本还原（与表格路径一致）。"""
         qs, issues, _ = parse([

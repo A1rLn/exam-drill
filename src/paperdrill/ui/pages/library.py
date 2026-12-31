@@ -104,6 +104,7 @@ class LibraryPage(QWidget):
         self.reload_button = QPushButton("重新载入")
         self.reload_button.setToolTip("重新解析当前题库文件（题库被更新后使用）")
         for btn in (self.import_button, self.scan_button, self.filter_button, self.reload_button):
+            btn.setCursor(Qt.PointingHandCursor)
             actions.addWidget(btn)
         actions.addStretch(1)
         current.add_layout(actions)
@@ -142,6 +143,8 @@ class LibraryPage(QWidget):
         self.forget_button = QPushButton("移除记录")
         self.forget_reset_button = QPushButton("移除记录并清空进度")
         self.forget_reset_button.setProperty("kind", "danger")
+        for btn in (self.load_button, self.forget_button, self.forget_reset_button):
+            btn.setCursor(Qt.PointingHandCursor)
         btns.addWidget(self.load_button)
         btns.addWidget(self.forget_button)
         btns.addWidget(self.forget_reset_button)
@@ -231,7 +234,7 @@ class LibraryPage(QWidget):
             self.fact_labels["total"].setText(f"{summary.get('total', 0)} 题")
             self.fact_labels["types"].setText(
                 f"单选 {summary.get('single', 0)}　多选 {summary.get('multiple', 0)}"
-                f"　判断 {summary.get('judge', 0)}")
+                f"　判断 {summary.get('judge', 0)}　填空 {summary.get('blank', 0)}")
             self.fact_labels["done"].setText(f"{summary.get('done', 0)} 题")
             self.fact_labels["accuracy"].setText(f"{summary.get('accuracy', 0) * 100:.1f}%")
             self.fact_labels["wrong_book"].setText(f"{summary.get('wrong_book', 0)} 道")

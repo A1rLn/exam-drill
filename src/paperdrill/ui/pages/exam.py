@@ -61,22 +61,26 @@ class ExamSetupPage(QWidget):
         grid = QGridLayout()
         grid.setHorizontalSpacing(t.space_lg)
         grid.setVerticalSpacing(t.space_sm)
-        self.single_spin = self._make_count_spin(t, "单选题 / 卷", grid, 0, 0)
-        self.multiple_spin = self._make_count_spin(t, "多选题 / 卷", grid, 0, 1)
-        self.judge_spin = self._make_count_spin(t, "判断题 / 卷", grid, 0, 2)
+        self.single_spin, self.single_cap = self._make_count_spin(t, "单选题 / 卷", grid, 0, 0)
+        self.multiple_spin, self.multiple_cap = self._make_count_spin(t, "多选题 / 卷", grid, 0, 1)
+        self.judge_spin, self.judge_cap = self._make_count_spin(t, "判断题 / 卷", grid, 0, 2)
+        self.blank_spin, self.blank_cap = self._make_count_spin(t, "填空题 / 卷", grid, 0, 3)
         self.total_label = QLabel("")
         self.total_label.setStyleSheet(f"color:{t.primary};font-weight:700;")
-        grid.addWidget(self.total_label, 1, 0, 1, 3)
+        grid.addWidget(self.total_label, 1, 0, 1, 4)
 
         self.score_single = self._make_score_spin(t, "单选分值", grid, 2, 0)
         self.score_multiple = self._make_score_spin(t, "多选分值", grid, 2, 1)
         self.score_judge = self._make_score_spin(t, "判断分值", grid, 2, 2)
+        self.score_blank = self._make_score_spin(t, "填空分值", grid, 2, 3)
 
         row3 = QHBoxLayout()
         row3.setSpacing(t.space_sm)
         row3.addWidget(SectionLabel("一轮张数", t))
         self.auto_radio = QRadioButton("自动（覆盖题库所需）")
         self.manual_radio = QRadioButton("手动")
+        self.auto_radio.setCursor(Qt.PointingHandCursor)
+        self.manual_radio.setCursor(Qt.PointingHandCursor)
         self.auto_radio.setChecked(True)
         row3.addWidget(self.auto_radio)
         row3.addWidget(self.manual_radio)
@@ -87,12 +91,13 @@ class ExamSetupPage(QWidget):
         row3.addStretch(1)
         self.generate_button = QPushButton("生成一轮试卷（F5）")
         self.generate_button.setProperty("kind", "primary")
+        self.generate_button.setCursor(Qt.PointingHandCursor)
         self.generate_button.setToolTip("按当前蓝图生成一轮覆盖题库的试卷（快捷键 F5）")
         row3.addWidget(self.generate_button)
-        grid.addLayout(row3, 3, 0, 1, 3)
+        grid.addLayout(row3, 3, 0, 1, 4)
 
         self.plan_hint = MutedLabel("导入题库后自动计算覆盖所需张数", t)
-        grid.addWidget(self.plan_hint, 4, 0, 1, 3)
+        grid.addWidget(self.plan_hint, 4, 0, 1, 4)
         blueprint.add_layout(grid)
         root.addWidget(blueprint)
 
@@ -109,13 +114,17 @@ class ExamSetupPage(QWidget):
         pick_row.setSpacing(t.space_sm)
         self.paper_combo = QComboBox()
         self.paper_combo.setMinimumWidth(280)
+        self.paper_combo.setCursor(Qt.PointingHandCursor)
         pick_row.addWidget(self.paper_combo, 1)
         self.start_button = QPushButton("开始模拟考试")
         self.start_button.setProperty("kind", "primary")
+        self.start_button.setCursor(Qt.PointingHandCursor)
         pick_row.addWidget(self.start_button)
         self.next_unused_button = QPushButton("自动取下一张未考卷")
+        self.next_unused_button.setCursor(Qt.PointingHandCursor)
         pick_row.addWidget(self.next_unused_button)
         self.history_button = QPushButton("历史成绩…")
+        self.history_button.setCursor(Qt.PointingHandCursor)
         pick_row.addWidget(self.history_button)
         picker.add_layout(pick_row)
         root.addWidget(picker)
@@ -135,9 +144,9 @@ class ExamSetupPage(QWidget):
         root.addWidget(detail, 1)
 
         # ---- 信号
-        for spin in (self.single_spin, self.multiple_spin, self.judge_spin):
+        for spin in (self.single_spin, self.multiple_spin, self.judge_spin, self.blank_spin):
             spin.valueChanged.connect(self._on_blueprint_changed)
-        for spin in (self.score_single, self.score_multiple, self.score_judge):
+        for spin in (self.score_single, self.score_multiple, self.score_judge, self.score_blank):
             spin.valueChanged.connect(self._on_score_changed)
         self.auto_radio.toggled.connect(self._on_round_mode_changed)
         self.round_spin.valueChanged.connect(self._on_round_length_changed)
@@ -154,7 +163,7 @@ class ExamSetupPage(QWidget):
 
     # ---------------------------------------------------------------- 构造小工具
     def _make_count_spin(self, t: Theme, label: str, grid: QGridLayout,
-                         row: int, col: int) -> QSpinBox:
+                         row: int, col: int) -> tuple[QSpinBox, SectionLabel]:
         box = QVBoxLayout()
         box.setSpacing(2)
         cap = SectionLabel(label, t)
@@ -166,7 +175,7 @@ class ExamSetupPage(QWidget):
         holder = QWidget()
         holder.setLayout(box)
         grid.addWidget(holder, row, col)
-        return spin
+        return spin, cap
 
     def _make_score_spin(self, t: Theme, label: str, grid: QGridLayout,
                          row: int, col: int) -> QDoubleSpinBox:
@@ -191,14 +200,16 @@ class ExamSetupPage(QWidget):
             return
         self.controller.set_blueprint(self.single_spin.value(),
                                       self.multiple_spin.value(),
-                                      self.judge_spin.value())
+                                      self.judge_spin.value(),
+                                      self.blank_spin.value())
 
     def _on_score_changed(self, *_args) -> None:
         if self._syncing:
             return
         self.controller.set_scores(self.score_single.value(),
                                    self.score_multiple.value(),
-                                   self.score_judge.value())
+                                   self.score_judge.value(),
+                                   self.score_blank.value())
 
     def _on_round_mode_changed(self, *_args) -> None:
         if self._syncing:
@@ -250,10 +261,12 @@ class ExamSetupPage(QWidget):
             self.single_spin.setValue(int(bp.single))
             self.multiple_spin.setValue(int(bp.multiple))
             self.judge_spin.setValue(int(bp.judge))
+            self.blank_spin.setValue(int(bp.blank))
             scores = state.scores
             self.score_single.setValue(float(scores.get("single", 1.0)))
             self.score_multiple.setValue(float(scores.get("multiple", 2.0)))
             self.score_judge.setValue(float(scores.get("judge", 1.0)))
+            self.score_blank.setValue(float(scores.get("blank", 1.0)))
             self.auto_radio.setChecked(bool(state.round_auto))
             self.manual_radio.setChecked(not state.round_auto)
             self.round_spin.setEnabled(not state.round_auto)
@@ -262,6 +275,12 @@ class ExamSetupPage(QWidget):
                 self.round_spin.setValue(max(1, manual))
         finally:
             self._syncing = False
+
+        stats = self.controller.bank_stats()
+        self.single_cap.setText(f"单选题 / 卷（库 {stats.get('single', 0)}）" if state.loaded else "单选题 / 卷")
+        self.multiple_cap.setText(f"多选题 / 卷（库 {stats.get('multiple', 0)}）" if state.loaded else "多选题 / 卷")
+        self.judge_cap.setText(f"判断题 / 卷（库 {stats.get('judge', 0)}）" if state.loaded else "判断题 / 卷")
+        self.blank_cap.setText(f"填空题 / 卷（库 {stats.get('blank', 0)}）" if state.loaded else "填空题 / 卷")
 
         self.total_label.setText(
             f"→ 每卷合计 {self.controller.blueprint_total()} 题，"
@@ -293,8 +312,9 @@ class ExamSetupPage(QWidget):
         self.refresh(self.controller.state)
 
     # ---------------------------------------------------------------- 测试辅助
-    def set_counts(self, single: int, multiple: int, judge: int) -> None:
+    def set_counts(self, single: int, multiple: int, judge: int, blank: int = 0) -> None:
         """以用户操作的方式设置蓝图（会触发控制器）。"""
         self.single_spin.setValue(int(single))
         self.multiple_spin.setValue(int(multiple))
         self.judge_spin.setValue(int(judge))
+        self.blank_spin.setValue(int(blank))

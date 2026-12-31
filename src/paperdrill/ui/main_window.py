@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractSpinBox,
     QApplication,
+    QCheckBox,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QPushButton,
+    QRadioButton,
     QScrollArea,
     QStackedWidget,
     QTextEdit,
@@ -32,6 +34,7 @@ from PySide6.QtWidgets import (
 
 from .. import __app_name__, __version__
 from ..bank_io import SUPPORTED_SUFFIXES
+from ..models import QType
 from ..practice import PracticeMode, Scope
 from . import theme as theme_module
 from .application import app_icon_path
@@ -54,7 +57,7 @@ from .pages.library import LibraryPage
 from .pages.practice import PracticePage
 from .pages.result import ExamResultPage
 from .theme import Theme, theme_for
-from .widgets import StatPill
+from .widgets import OptionRow, StatPill
 
 __all__ = ["MainWindow", "HELP_TEXT", "PAGES"]
 
@@ -68,9 +71,9 @@ HELP_TEXT = """【刷题匠 PaperDrill 使用说明】
   · 答案标记「（定）」的题目选项顺序永不打乱
 
 二、练习
-  1. 选范围（整个题库 / 只练单选 / 只练多选 / 只练判断）
+  1. 选范围（整个题库 / 只练单选 / 只练多选 / 只练判断 / 只练填空）
   2. 选模式（顺序 / 随机 / 错题重练 / 只练未做）
-  3. 单选与判断点选即判；多选勾选后点「提交答案」
+  3. 单选与判断点选即判；多选勾选后点「提交答案」；填空题逐空填写后点提交或按 Enter
   4. 已作答的题可以重新作答；「不会，看答案」直接看答案与解析
   5. 右侧「本范围进度」下方是题目导览：点题号直接跳题
      （绿=答对、红=答错、灰=未答）；「提交答案 / 上一题 / 下一题」
@@ -90,7 +93,7 @@ HELP_TEXT = """【刷题匠 PaperDrill 使用说明】
 五、快捷键
   Ctrl+O 导入题库　Ctrl+B 选择题库　Ctrl+W 错题本　Ctrl+P 进度管理
   F1 使用说明　F5 生成一轮试卷　F9 交卷
-  1~8 / A~H 选选项　Enter 提交或下一题　← → 上一题 / 下一题
+  1~8 / A~H 选选项　↑ / ↓ 切换选项或空位　Enter 跳空 / 提交 / 下一题　← → 上一题 / 下一题
 
 六、界面
   · 左下角「主题」可切换 浅色 / 深色 / 跟随系统
@@ -113,9 +116,11 @@ class MainWindow(QMainWindow):
     """应用主窗口。"""
 
     def __init__(self, controller: PaperDrillController, theme_mode: str = "system",
-                 autoload: bool = True, parent: "QWidget | None" = None) -> None:
+                 autoload: bool = True, parent: "QWidget | None" = None,
+                 initial_bank: "str | None" = None) -> None:
         super().__init__(parent)
         self.controller = controller
+        self._initial_bank = str(initial_bank or "").strip()
         self.theme_mode = theme_mode if theme_mode in theme_module.THEME_MODES else "system"
         self.theme: Theme = theme_for(self.theme_mode)
         self.setWindowTitle(f"{__app_name__} v{__version__} —— 题库练习与模拟考试")
@@ -179,10 +184,35 @@ class MainWindow(QMainWindow):
         self._sync_chrome()
 
     def _autoload_initial_bank(self) -> None:
-        """按「上次题库 → 题库库最近一条仍存在」的顺序载入。"""
+        """启动载入顺序：
+        1. 命令行显式 ``--bank`` 指定的文件；
+        2. 可执行文件同目录下**尚未导入过**的新题库（一并收录到题库库并打开第一份）；
+        3. 上次使用的题库；
+        4. 同目录下任意有效题库 / 题库库最近一条仍存在的文件。
+        """
+        if self._initial_bank and Path(self._initial_bank).is_file():
+            self.controller.load_bank(self._initial_bank)
+            return
+        unseen = self.controller.discover_nearby_banks(only_unseen=True)
+        if unseen:
+            for extra_path, extra_name, extra_total in unseen[1:]:
+                try:
+                    self.controller.library.remember(extra_path, extra_name, extra_total)
+                except Exception:
+                    pass
+            if self.controller.load_bank(unseen[0][0]):
+                if len(unseen) > 1:
+                    self.set_status(
+                        f"已在程序目录发现 {len(unseen)} 个新题库并全部收录（按 Ctrl+B 可切换）"
+                    )
+                return
         pending = self.controller.settings.bank_path
         if pending and Path(pending).is_file():
             self.controller.load_bank(pending)
+            return
+        nearby = self.controller.discover_nearby_banks(only_unseen=False)
+        if nearby:
+            self.controller.load_bank(nearby[0][0])
             return
         recent = self.controller.recent_bank()
         if recent:
@@ -236,8 +266,10 @@ class MainWindow(QMainWindow):
         self.library_page = LibraryPage(self.controller, t)
         self.stack.addWidget(self.library_page)
 
-        # 练习页需要外边距
+        # 练习页与题库资料页需要外边距（与模拟考试页保持一致）
         self.practice_page.layout().setContentsMargins(
+            t.space_lg, t.space_md, t.space_lg, t.space_md)
+        self.library_page.layout().setContentsMargins(
             t.space_lg, t.space_md, t.space_lg, t.space_md)
 
         # ---- 状态栏
@@ -285,8 +317,9 @@ class MainWindow(QMainWindow):
         side.setFixedWidth(196)
         lay = QVBoxLayout(side)
         lay.setContentsMargins(t.space_md, t.space_lg, t.space_md, t.space_md)
-        lay.setSpacing(t.space_xs)
+        lay.setSpacing(8)
 
+        lay.addSpacing(4)
         brand = QLabel("刷题匠")
         brand.setObjectName("SideBarBrand")
         lay.addWidget(brand)
@@ -310,6 +343,7 @@ class MainWindow(QMainWindow):
 
         lay.addStretch(1)
         self.theme_combo = QComboBox()
+        self.theme_combo.setCursor(Qt.PointingHandCursor)
         self.theme_combo.addItem("跟随系统", "system")
         self.theme_combo.addItem("浅色", "light")
         self.theme_combo.addItem("深色", "dark")
@@ -344,7 +378,7 @@ class MainWindow(QMainWindow):
         self.pill_rate = StatPill("正确率", "—", "neutral", t)
         self.pill_book = StatPill("错题", "0", "warning", t)
         for pill in (self.pill_done, self.pill_rate, self.pill_book):
-            lay.addWidget(pill)
+            lay.addWidget(pill, 0, Qt.AlignVCenter)
         return bar
 
     # ================================================================ 菜单
@@ -364,7 +398,7 @@ class MainWindow(QMainWindow):
             self._action(m_prac, mode.label,
                          lambda _checked=False, m=mode: self._set_mode(m))
         m_prac.addSeparator()
-        for scope in (Scope.ALL, Scope.SINGLE, Scope.MULTIPLE, Scope.JUDGE):
+        for scope in (Scope.ALL, Scope.SINGLE, Scope.MULTIPLE, Scope.JUDGE, Scope.BLANK):
             self._action(m_prac, scope.label,
                          lambda _checked=False, s=scope: self._set_scope(s))
         m_prac.addSeparator()
@@ -422,6 +456,8 @@ class MainWindow(QMainWindow):
             add(sequence, self._on_enter)
         add("Left", lambda: self._on_arrow(-1))
         add("Right", lambda: self._on_arrow(1))
+        add("Up", lambda: self._on_vertical_arrow(-1))
+        add("Down", lambda: self._on_vertical_arrow(1))
 
     def _shortcut_target_ok(self) -> bool:
         """焦点在输入类控件上时不劫持按键（FR-20.2）。"""
@@ -431,8 +467,10 @@ class MainWindow(QMainWindow):
         return not isinstance(widget, _INPUT_TYPES)
 
     def _focused_button(self):
-        """当前获得焦点的按钮（Enter 应激活它，而不是被全局快捷键吞掉）。"""
+        """当前获得焦点的按钮（Enter 应激活它，但不让复选框/单选框劫持 Enter）。"""
         widget = QApplication.focusWidget()
+        if isinstance(widget, (QCheckBox, QRadioButton)):
+            return None
         if widget is not None and isinstance(widget, QAbstractButton) \
                 and widget.isEnabled():
             return widget
@@ -461,11 +499,57 @@ class MainWindow(QMainWindow):
             self.exam_run_page.press_option(item.labels[index])
 
     def _on_enter(self) -> None:
+        focus = QApplication.focusWidget()
+        page = self.current_page()
+        # 填空输入框里的 Enter 必须优先走「跳下一空 / 提交 / 下一题」
+        if page == "practice" and focus in self.practice_page.blank_edits:
+            self.practice_page._on_blank_enter(self.practice_page.blank_edits.index(focus))
+            return
+        if (page == "exam" and self.controller.state.exam_view == "taking"
+                and focus in self.exam_run_page.blank_edits):
+            self.exam_run_page._on_blank_enter(self.exam_run_page.blank_edits.index(focus))
+            return
         if not self._shortcut_target_ok():
             return
+        if isinstance(focus, OptionRow) and focus.is_selectable():
+            if page == "practice":
+                state = self.controller.state
+                if state.loaded and not state.answered:
+                    item = self.controller.current_item()
+                    if item is not None and item.qtype is QType.MULTIPLE:
+                        if state.selection:
+                            self.controller.submit()
+                        else:
+                            self.controller.toggle_option(focus.letter)
+                            self.set_status(
+                                f"已勾选 {focus.letter}，可继续按 ↑/↓ + 空格勾选其他项，再按 Enter 提交"
+                            )
+                    else:
+                        focus.pressed.emit(focus.letter)
+                    return
+            elif page == "exam" and self.controller.state.exam_view == "taking":
+                exam = self.controller.state.exam
+                if exam is None:
+                    return
+                item = self.controller.exam_item(self.controller.state.exam_index)
+                if item is not None and item.qtype is QType.MULTIPLE:
+                    if self.controller.exam_selection():
+                        if self.controller.state.exam_index + 1 < exam.total:
+                            self.controller.exam_goto(self.controller.state.exam_index + 1)
+                        else:
+                            self.set_status("已是最后一题，按 F9 或点「交卷」提交")
+                    else:
+                        self.exam_run_page.press_option(focus.letter)
+                else:
+                    if focus.letter not in self.controller.exam_selection():
+                        self.exam_run_page.press_option(focus.letter)
+                    elif self.controller.state.exam_index + 1 < exam.total:
+                        self.controller.exam_goto(self.controller.state.exam_index + 1)
+                    else:
+                        self.set_status("已是最后一题，按 F9 或点「交卷」提交")
+                return
         if self._activate_focused_button():
             return
-        page = self.current_page()
         if page == "practice":
             state = self.controller.state
             if not state.loaded:
@@ -474,8 +558,10 @@ class MainWindow(QMainWindow):
                 self._practice_next()
             elif state.selection:
                 self.controller.submit()
+            elif any(v.strip() for v in state.blank_inputs):
+                self.controller.submit()
             else:
-                self.set_status("请先选择答案（单选/判断点选即判，也可按 1~8 选择）")
+                self.set_status("请先选择答案（单选/判断点选即判，也可按 1~8 或 ↑/↓ 选择）")
         elif page == "exam" and self.controller.state.exam_view == "taking":
             exam = self.controller.state.exam
             if exam is None:
@@ -484,6 +570,23 @@ class MainWindow(QMainWindow):
                 self.controller.exam_goto(self.controller.state.exam_index + 1)
             else:
                 self.set_status("已是最后一题，按 F9 或点「交卷」提交")
+
+    def _on_vertical_arrow(self, delta: int) -> None:
+        focus = QApplication.focusWidget()
+        page = self.current_page()
+        if page == "practice" and focus in self.practice_page.blank_edits:
+            self.practice_page.move_blank_focus(self.practice_page.blank_edits.index(focus), delta)
+            return
+        if (page == "exam" and self.controller.state.exam_view == "taking"
+                and focus in self.exam_run_page.blank_edits):
+            self.exam_run_page.move_blank_focus(self.exam_run_page.blank_edits.index(focus), delta)
+            return
+        if not self._shortcut_target_ok():
+            return
+        if page == "practice":
+            self.practice_page.move_option_focus(delta)
+        elif page == "exam" and self.controller.state.exam_view == "taking":
+            self.exam_run_page.move_option_focus(delta)
 
     def _on_arrow(self, delta: int) -> None:
         if not self._shortcut_target_ok():
@@ -513,9 +616,24 @@ class MainWindow(QMainWindow):
 
     def handle_key(self, key: int, modifiers: "Qt.KeyboardModifier" = Qt.NoModifier) -> bool:
         """把按键映射到具体动作；返回是否已处理（供快捷键与 keyPressEvent 共用）。"""
-        if not self._shortcut_target_ok():
-            return False
         if modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+            return False
+        focus = QApplication.focusWidget()
+        in_blank = (
+            focus in self.practice_page.blank_edits
+            or focus in self.exam_run_page.blank_edits
+        )
+        if in_blank:
+            if key in (Qt.Key_Return, Qt.Key_Enter):
+                self._on_enter()
+                return True
+            if key == Qt.Key_Up:
+                self._on_vertical_arrow(-1)
+                return True
+            if key == Qt.Key_Down:
+                self._on_vertical_arrow(1)
+                return True
+        if not self._shortcut_target_ok():
             return False
         key_map = {
             Qt.Key_1: 0, Qt.Key_2: 1, Qt.Key_3: 2, Qt.Key_4: 3,
@@ -534,6 +652,12 @@ class MainWindow(QMainWindow):
             return True
         if key == Qt.Key_Right:
             self._on_arrow(1)
+            return True
+        if key == Qt.Key_Up:
+            self._on_vertical_arrow(-1)
+            return True
+        if key == Qt.Key_Down:
+            self._on_vertical_arrow(1)
             return True
         return False
 
@@ -558,6 +682,8 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(index)
         if key != "practice":
             self.controller.cancel_auto_next()      # 离开练习页后不再"后台自动跳题"（P3-6）
+        if key != "exam":
+            self.controller.cancel_exam_auto_next()
         for name, button in self.nav_buttons.items():
             active = name == key
             button.setProperty("active", active)

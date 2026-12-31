@@ -613,5 +613,157 @@ class TestControllerPersistence(QtTestCase):
         self.assertFalse(data["round_auto"])
 
 
+@unittest.skipUnless(HAVE_QT, SKIP_REASON)
+class TestNearbyAutoloadAndBlueprintAdapt(QtTestCase):
+    """首次启动同目录题库自动扫描导入 & 模拟卷配额按题库实际题型自动适配。"""
+
+    def _make_bank_file(self, path: Path, *, single: int = 0, multiple: int = 0,
+                        judge: int = 0, blank: int = 0) -> Path:
+        from paperdrill.bank_io import export_questions_to_xlsx
+        from paperdrill.models import QType, Question
+
+        qs: list[Question] = []
+        for i in range(single):
+            qs.append(Question(
+                qid=f"s-{i}", qtype=QType.SINGLE,
+                stem=f"单选题 {path.stem} #{i + 1}",
+                options=["甲", "乙", "丙", "丁"], answer_letters=["A"],
+            ))
+        for i in range(multiple):
+            qs.append(Question(
+                qid=f"m-{i}", qtype=QType.MULTIPLE,
+                stem=f"多选题 {path.stem} #{i + 1}",
+                options=["甲", "乙", "丙", "丁"], answer_letters=["A", "B"],
+            ))
+        for i in range(judge):
+            qs.append(Question(
+                qid=f"j-{i}", qtype=QType.JUDGE,
+                stem=f"判断题 {path.stem} #{i + 1}",
+                judge_answer=(i % 2 == 0),
+            ))
+        for i in range(blank):
+            qs.append(Question(
+                qid=f"b-{i}", qtype=QType.BLANK,
+                stem=f"填空题 {path.stem} #{i + 1}：（ ）",
+                blank_answers=[[f"答案{i + 1}"]],
+            ))
+        return export_questions_to_xlsx(qs, path)
+
+    def _make_env(self):
+        from paperdrill.config import AppSettings
+        from paperdrill.store import BankLibrary
+
+        nearby = self.tmp / "exe_dir"
+        nearby.mkdir(parents=True, exist_ok=True)
+        other = self.tmp / "other_dir"
+        other.mkdir(parents=True, exist_ok=True)
+        lib = BankLibrary([], self.tmp / "library.json")
+        settings = AppSettings.load(self.settings_file)
+        return nearby, other, lib, settings
+
+    def _make_window(self, settings, lib, nearby, *, initial_bank=None, autoload=True):
+        from paperdrill.ui.main_window import MainWindow
+
+        ctrl = PaperDrillController(
+            settings=settings,
+            settings_path=self.settings_file,
+            progress_root=self.progress_root,
+            library=lib,
+            nearby_dir=nearby,
+        )
+        win = MainWindow(ctrl, theme_mode="light", autoload=autoload, initial_bank=initial_bank)
+        self.addCleanup(win.deleteLater)
+        return win, ctrl
+
+    def test_first_launch_scans_nearby_and_adapts_blueprint(self):
+        nearby, _other, lib, settings = self._make_env()
+        # 同目录放入无关 txt 说明文件，应被忽略
+        (nearby / "README.txt").write_text("这是一个说明文档，不是题库", encoding="utf-8")
+        bank = self._make_bank_file(nearby / "计算机网络.xlsx", single=30, judge=15, blank=25)
+
+        _win, ctrl = self._make_window(settings, lib, nearby)
+        self.assertTrue(ctrl.state.loaded)
+        self.assertEqual(Path(ctrl.state.bank_path).resolve(), bank.resolve())
+        bp = ctrl.state.blueprint
+        self.assertEqual((bp.single, bp.multiple, bp.judge, bp.blank), (20, 0, 10, 20))
+        self.assertIsNotNone(ctrl.generate_round())
+
+    def test_reopen_same_bank_preserves_custom_zero_quota(self):
+        nearby, _other, lib, settings = self._make_env()
+        self._make_bank_file(nearby / "计算机网络.xlsx", single=30, judge=15, blank=25)
+
+        _win1, ctrl1 = self._make_window(settings, lib, nearby)
+        ctrl1.set_blueprint(20, 0, 10, 0)  # 用户手动将填空配额改为 0
+
+        from paperdrill.config import AppSettings
+        from paperdrill.store import BankLibrary
+
+        _win2, ctrl2 = self._make_window(
+            AppSettings.load(self.settings_file),
+            BankLibrary.load(self.tmp / "library.json"),
+            nearby,
+        )
+        bp = ctrl2.state.blueprint
+        self.assertEqual((bp.single, bp.multiple, bp.judge, bp.blank), (20, 0, 10, 0))
+
+    def test_new_bank_in_nearby_dir_auto_imports_and_keeps_old(self):
+        nearby, _other, lib, settings = self._make_env()
+        old_bank = self._make_bank_file(nearby / "旧题库.xlsx", single=25, judge=12, blank=22)
+
+        _win1, _ctrl1 = self._make_window(settings, lib, nearby)
+        # 确保新文件 mtime 严格更新，且含多选、不含填空
+        new_bank = self._make_bank_file(nearby / "新题库.xlsx", single=8, multiple=5, judge=0, blank=0)
+
+        from paperdrill.config import AppSettings
+        from paperdrill.store import BankLibrary
+
+        lib2 = BankLibrary.load(self.tmp / "library.json")
+        _win2, ctrl2 = self._make_window(AppSettings.load(self.settings_file), lib2, nearby)
+        self.assertEqual(Path(ctrl2.state.bank_path).resolve(), new_bank.resolve())
+        bp = ctrl2.state.blueprint
+        self.assertEqual((bp.single, bp.multiple, bp.judge, bp.blank), (8, 5, 0, 0))
+        self.assertIsNotNone(lib2.get(old_bank))
+        self.assertIsNotNone(lib2.get(new_bank))
+
+    def test_manual_bank_preserved_when_nearby_only_has_known_bank(self):
+        nearby, other, lib, settings = self._make_env()
+        self._make_bank_file(nearby / "目录题库.xlsx", single=10, judge=5)
+        manual_bank = self._make_bank_file(other / "手动题库.xlsx", single=12, multiple=4)
+
+        _win1, ctrl1 = self._make_window(settings, lib, nearby)
+        self.assertTrue(ctrl1.load_bank(manual_bank))
+
+        from paperdrill.config import AppSettings
+        from paperdrill.store import BankLibrary
+
+        _win2, ctrl2 = self._make_window(
+            AppSettings.load(self.settings_file),
+            BankLibrary.load(self.tmp / "library.json"),
+            nearby,
+        )
+        self.assertEqual(Path(ctrl2.state.bank_path).resolve(), manual_bank.resolve())
+
+    def test_explicit_initial_bank_takes_priority(self):
+        nearby, other, lib, settings = self._make_env()
+        self._make_bank_file(nearby / "未见过的新题库.xlsx", single=10)
+        cli_bank = self._make_bank_file(other / "命令行指定.xlsx", single=6, multiple=3)
+
+        _win, ctrl = self._make_window(settings, lib, nearby, initial_bank=str(cli_bank))
+        self.assertEqual(Path(ctrl.state.bank_path).resolve(), cli_bank.resolve())
+        bp = ctrl.state.blueprint
+        self.assertEqual((bp.single, bp.multiple, bp.judge, bp.blank), (6, 3, 0, 0))
+
+    def test_small_bank_clamps_default_blueprint(self):
+        nearby, _other, lib, settings = self._make_env()
+        self._make_bank_file(nearby / "迷你题库.xlsx", single=3)
+
+        _win, ctrl = self._make_window(settings, lib, nearby)
+        bp = ctrl.state.blueprint
+        self.assertEqual((bp.single, bp.multiple, bp.judge, bp.blank), (3, 0, 0, 0))
+        rnd = ctrl.generate_round()
+        self.assertIsNotNone(rnd)
+        self.assertTrue(rnd.coverage_ok)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

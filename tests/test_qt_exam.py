@@ -256,5 +256,68 @@ class TestNumberGrid(QtTestCase):
         self.assertEqual(grid.answered, {0, 4})
 
 
+@unittest.skipUnless(HAVE_QT, SKIP_REASON)
+class TestBlankExamFlow(QtTestCase):
+    """填空题模拟考试完整流程（4 列蓝图 + 作答不丢焦点 + 交卷分项得分 + 只读）。"""
+
+    def test_blank_exam_full_lifecycle(self):
+        from paperdrill.models import Question
+
+        qs = make_questions(6) + [
+            Question(
+                qid="blank-1", qtype=QType.BLANK,
+                stem="IP 地址的位数为（ ）位。",
+                blank_answers=[["32"]], src_row=10,
+            ),
+            Question(
+                qid="blank-2", qtype=QType.BLANK,
+                stem="ICMP 含（ ）和（ ）。",
+                blank_answers=[["差错报告报文"], ["询问报文"]], src_row=11,
+            ),
+        ]
+        ctrl = self.controller(questions=qs)
+        setup = ExamSetupPage(ctrl, LIGHT)
+        run = ExamRunPage(ctrl, LIGHT)
+        result_page = ExamResultPage(ctrl, LIGHT)
+        self.addCleanup(setup.deleteLater)
+        self.addCleanup(run.deleteLater)
+        self.addCleanup(result_page.deleteLater)
+
+        setup.set_counts(1, 0, 1, 2)
+        setup.score_blank.setValue(3.0)
+        process_events()
+        self.assertEqual(ctrl.state.blueprint.blank, 2)
+        self.assertIn("满分 8 分", setup.total_label.text())
+        setup.generate_button.click()
+        process_events()
+        self.assertEqual(setup.paper_model.columnCount(), 7)
+        self.assertIn("填空 2/2", setup.cover_label.text())
+
+        ctrl.start_exam(ctrl.paper_at(0))
+        run.refresh(ctrl.state)
+        # 找到那道单空填空题（生成试卷时会随机打乱题序）
+        single_blank_idx = next(
+            i for i in range(ctrl.exam_total())
+            if ctrl.exam_item(i).qtype is QType.BLANK and ctrl.exam_item(i).blank_count == 1
+        )
+        ctrl.exam_goto(single_blank_idx)
+        run.refresh(ctrl.state)
+        self.assertEqual(len(run.blank_edits), 1)
+        edit = run.blank_edits[0]
+        edit.setText("32")
+        process_events()
+        # 打字不应重建 QLineEdit
+        self.assertIs(run.blank_edits[0], edit)
+        self.assertIn("已答 1 / 4", run.count_label.text())
+
+        res = ctrl.submit_exam()
+        run.refresh(ctrl.state)
+        result_page.refresh(ctrl.state)
+        self.assertEqual(res.per_type["blank"]["correct"], 1)
+        self.assertAlmostEqual(res.per_type["blank"]["score"], 3.0)
+        self.assertIn("1/2 题", result_page.per_labels["blank"].text())
+        self.assertFalse(run.blank_edits[0].isEnabled())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

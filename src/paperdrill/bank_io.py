@@ -29,6 +29,7 @@ from .models import (
     normalize_display,
     normalize_text,
     parse_answer,
+    parse_blank_answers,
     parse_qtype,
 )
 
@@ -93,7 +94,7 @@ class BankLoadResult:
         return len(self.questions)
 
     def type_counts(self) -> dict[QType, int]:
-        counts = {QType.SINGLE: 0, QType.MULTIPLE: 0, QType.JUDGE: 0}
+        counts = {QType.SINGLE: 0, QType.MULTIPLE: 0, QType.JUDGE: 0, QType.BLANK: 0}
         for q in self.questions:
             counts[q.qtype] += 1
         return counts
@@ -545,7 +546,8 @@ def rows_to_questions(rows: list[list[str]], *, start_row: int = 1
             continue
 
         options = options_preview
-        if qtype is not QType.JUDGE:
+        is_choice = qtype in (QType.SINGLE, QType.MULTIPLE)
+        if is_choice:
             letters_seq = [letter for letter, _ in texts]
             expected_seq = list(OPTION_LABELS[:len(letters_seq)])
             if letters_seq != expected_seq:
@@ -556,16 +558,16 @@ def rows_to_questions(rows: list[list[str]], *, start_row: int = 1
                     "为避免答案与选项错位，本题未导入；请补齐选项列后重试",
                     raw_preview))
                 continue
-        if any(not t for t in options):
+        if is_choice and any(not t for t in options):
             issues.append(BankIssue(row_no, "选项不连续（中间存在空列），请整理后重新导入", raw_preview))
             continue
-        if qtype is not QType.JUDGE and len(options) < 2:
+        if is_choice and len(options) < 2:
             issues.append(BankIssue(
                 row_no, f"{qtype.value}缺少选项（本题只识别到 {len(options)} 个选项列），"
                         "请检查列头是否写成了「选项A / 选项B …」或使用单列「选项」列", raw_preview))
             continue
 
-        if qtype is not QType.JUDGE and raw_answer:
+        if is_choice and raw_answer:
             # 选项被合并（如 4 个选项却标注 ACDE）时不整题丢弃，只忽略无对应选项的字母
             raw_answer, dropped_letters = _trim_answer_letters(
                 raw_answer, list(OPTION_LABELS[:len(options)]))
@@ -574,31 +576,43 @@ def rows_to_questions(rows: list[list[str]], *, start_row: int = 1
                     f"第 {row_no} 行：答案 {'、'.join(dropped_letters)} 没有对应选项"
                     f"（本题只有 {len(options)} 个选项），已忽略这些字母")
 
-        if not raw_answer and qtype is QType.JUDGE:
+        if not raw_answer and qtype in (QType.JUDGE, QType.BLANK):
             issues.append(BankIssue(
                 row_no, "缺少答案（若该单元格是公式，请把公式转换为值/纯文本后再导入）", raw_preview))
             continue
-        if qtype is QType.JUDGE:
-            # 判断题选项常写成「A正确;B错误」/「正确;错误」：先按选项文本还原答案，
-            # 再把选项去掉（与段落解析、模板一致：判断题不设选项）。
-            raw_answer = _resolve_judge_answer(raw_answer, options)
-        try:
-            letters, judge, fixed = parse_answer(qtype, raw_answer, max(len(options), 1))
-        except AnswerParseError as exc:
-            issues.append(BankIssue(row_no, str(exc), raw_preview))
-            continue
+        letters: list[str] = []
+        judge: "bool | None" = None
+        fixed = False
+        blank_answers: list[list[str]] = []
+        if qtype is QType.BLANK:
+            try:
+                blank_answers = parse_blank_answers(raw_answer, stem)
+            except AnswerParseError as exc:
+                issues.append(BankIssue(row_no, str(exc), raw_preview))
+                continue
+        else:
+            if qtype is QType.JUDGE:
+                # 判断题选项常写成「A正确;B错误」/「正确;错误」：先按选项文本还原答案，
+                # 再把选项去掉（与段落解析、模板一致：判断题不设选项）。
+                raw_answer = _resolve_judge_answer(raw_answer, options)
+            try:
+                letters, judge, fixed = parse_answer(qtype, raw_answer, max(len(options), 1))
+            except AnswerParseError as exc:
+                issues.append(BankIssue(row_no, str(exc), raw_preview))
+                continue
 
         running += 1
         q = Question(
             qid=f"{qtype.key}-{running:04d}",
             qtype=qtype,
             stem=stem,
-            options=[] if qtype is QType.JUDGE else options,
+            options=options if is_choice else [],
             answer_letters=letters,
             judge_answer=judge,
             fixed_order=fixed,
             analysis=_cell(row, cmap.get("analysis")),
             src_row=row_no,
+            blank_answers=blank_answers,
         )
         problems = q.validate()
         if problems:
@@ -667,8 +681,9 @@ _SECTION_TYPES: list[tuple[tuple[str, ...], QType]] = [
     (("单项选择", "单选"), QType.SINGLE),
     (("多项选择", "多选", "不定项"), QType.MULTIPLE),
     (("判断题", "判断", "是非", "对错"), QType.JUDGE),
+    (("填空题", "填空", "多项填空"), QType.BLANK),
 ]
-_SECTION_SKIP = ("案例", "主观", "简答", "问答", "论述", "计算", "填空", "绘图", "实操", "名词解释")
+_SECTION_SKIP = ("案例", "主观", "简答", "问答", "论述", "计算", "绘图", "实操", "名词解释")
 
 
 @dataclass
@@ -821,6 +836,53 @@ def _trim_answer_letters(answer_token: str,
     return "".join(kept) + suffix, dropped
 
 
+_PURE_MULTI_LETTER_ANS_RE = re.compile(
+    rf"^[{_LETTER_CLS}](?:\s*[、,，/.．\s]\s*[{_LETTER_CLS}])*$"
+)
+_ANS_OPT_PREFIX_RE = re.compile(
+    rf"^([{_LETTER_CLS}])\s*([.．、)）:：\s])\s*(.+)$"
+)
+
+
+def _strip_option_text_from_answer(answer_token: str, options: dict[str, str]) -> str:
+    """剥离答案行中紧跟在字母后面的选项正文（如 ``B. ICMP 请求/应答`` → ``B``）。
+
+    否则正文中出现的 A-H 字母（如 ICMP 中的 C、ARP 中的 A、UDP 中的 D）
+    会被 ``_letters_from_token`` / ``parse_answer`` 误当成多选答案字母。
+    """
+    if not answer_token or not options:
+        return answer_token
+    if _options_look_like_judge(options):
+        return answer_token
+    fixed_suffix = "（定）" if re.search(r"[（(【\[]\s*定\s*[）)】\]]", answer_token) else ""
+    core = re.sub(r"[（(【\[]\s*定\s*[）)】\]]", "", answer_token).strip()
+    if not core:
+        return answer_token
+    # 纯多字母答案保护（如 A、B、C / A.B.C / A, C）
+    if _PURE_MULTI_LETTER_ANS_RE.match(core):
+        return answer_token
+    m = _ANS_OPT_PREFIX_RE.match(core)
+    if not m:
+        return answer_token
+    lead = _letter(m.group(1))
+    sep = m.group(2)
+    rest = m.group(3).strip()
+    if lead not in options:
+        return answer_token
+    norm_rest = normalize_text(rest).lower()
+    norm_opt = normalize_text(options[lead]).lower()
+    if norm_opt and (
+        norm_rest == norm_opt
+        or norm_opt.startswith(norm_rest)
+        or norm_rest.startswith(norm_opt)
+        or (len(norm_rest) >= 2 and norm_rest in norm_opt)
+    ):
+        return lead + fixed_suffix
+    if sep in ".．)）:：" and re.search(r"[\u4e00-\u9fff]|[A-Za-z0-9]{2,}", rest):
+        return lead + fixed_suffix
+    return answer_token
+
+
 _JUDGE_OPTION_WORDS = ("正确", "错误", "对", "错", "是", "否", "√", "×", "✓", "✗")
 
 
@@ -949,6 +1011,13 @@ def _split_options(text: str, expected: "int | None" = None,
     if not marks:
         return [], leftover
 
+    # 同行选项字母严格递增：避免「D. A) 和 C)」这类选项正文里的 A)/C) 被误切为新选项
+    ascending: list[tuple[int, str, int]] = []
+    for mark in marks:
+        if not ascending or mark[1] > ascending[-1][1]:
+            ascending.append(mark)
+    marks = ascending
+
     segs: list[tuple[str, str]] = []
     for i, (_start, letter, content_start) in enumerate(marks):
         end = marks[i + 1][0] if i + 1 < len(marks) else len(text)
@@ -1058,6 +1127,8 @@ def _decide_qtype(section: "QType | str | None", answer_token: str,
     因此**只有在没有选项、或选项本身就是"正确/错误"两类**时才按判断题处理，
     否则 ``（B）`` 这类单选答案会被误判成判断题并丢掉全部选项。
     """
+    if section is QType.BLANK:
+        return QType.BLANK
     letters = _letters_from_token(answer_token)
     judge = _judge_from_token(answer_token) if answer_token else None
     if section is QType.JUDGE:
@@ -1123,13 +1194,15 @@ def lines_to_questions(lines: Sequence[TextLine], *, start_line: int = 1
         if sec == "skip":
             return
         options = data["options"]
+        if sec not in (QType.JUDGE, QType.BLANK) and answer_token and options:
+            answer_token = _strip_option_text_from_answer(answer_token, options)
         qtype = _decide_qtype(sec, answer_token, options)
         if qtype is None:
             issues.append(BankIssue(data["row"], "未找到答案（题干括号为空且无答案行）",
                                     stem[:120]))
             return
         text_letters = _letters_from_token(answer_token)
-        need_options = qtype is not QType.JUDGE
+        need_options = qtype in (QType.SINGLE, QType.MULTIPLE)
         if need_options and len(options) < 2:
             issues.append(BankIssue(data["row"], f"选项少于 2 个（实际 {len(options)}）", stem[:120]))
             return
@@ -1156,12 +1229,23 @@ def lines_to_questions(lines: Sequence[TextLine], *, start_line: int = 1
         if sec is QType.SINGLE and len(text_letters) >= 2:
             warnings.append(f"第 {data['row']} 行：章节标注为单选题，但答案有 {len(text_letters)} 个字母，"
                             f"已按多选题收录。")
-        try:
-            letters, judge_value, fixed = parse_answer(
-                qtype, answer_token, max(len(options), 1))
-        except AnswerParseError as exc:
-            issues.append(BankIssue(data["row"], str(exc), stem[:120]))
-            return
+        letters: list[str] = []
+        judge_value: "bool | None" = None
+        fixed = False
+        blank_answers: list[list[str]] = []
+        if qtype is QType.BLANK:
+            try:
+                blank_answers = parse_blank_answers(answer_token, stem)
+            except AnswerParseError as exc:
+                issues.append(BankIssue(data["row"], str(exc), stem[:120]))
+                return
+        else:
+            try:
+                letters, judge_value, fixed = parse_answer(
+                    qtype, answer_token, max(len(options), 1))
+            except AnswerParseError as exc:
+                issues.append(BankIssue(data["row"], str(exc), stem[:120]))
+                return
         counter += 1
         ordered = sorted(options.items())
         q = Question(
@@ -1174,6 +1258,7 @@ def lines_to_questions(lines: Sequence[TextLine], *, start_line: int = 1
             fixed_order=fixed,
             analysis=" ".join(a for a in data["analysis"] if a).strip(),
             src_row=data["row"],
+            blank_answers=blank_answers,
         )
         problems = q.validate()
         if problems:
@@ -1265,7 +1350,10 @@ def lines_to_questions(lines: Sequence[TextLine], *, start_line: int = 1
                     and len(text) >= 5):
                 start_question(text, None)
             continue
-        if not cur["options"]:
+        if cur["section"] is QType.BLANK and cur["answer"] and not cur["analysis"]:
+            # PDF 中较长的填空参考答案常会折到下一行（如「应用层防火墙 / 网络层防火墙 / ...」）
+            cur["answer"] = (cur["answer"].rstrip() + " " + text.lstrip()).strip()
+        elif not cur["options"]:
             cur["stem"].append(text)
         elif not cur["answer"] and not cur["analysis"] and cur["options"]:
             last = sorted(cur["options"])[-1]           # 选项折行：接到最后一个选项
@@ -1646,7 +1734,7 @@ def load_bank(path: str | Path) -> BankLoadResult:
 def bank_stats(questions: Iterable[Question]) -> dict:
     """统计题库结构。"""
     qs = list(questions)
-    counts = {QType.SINGLE: 0, QType.MULTIPLE: 0, QType.JUDGE: 0}
+    counts = {QType.SINGLE: 0, QType.MULTIPLE: 0, QType.JUDGE: 0, QType.BLANK: 0}
     fixed = 0
     for q in qs:
         counts[q.qtype] += 1
@@ -1657,6 +1745,7 @@ def bank_stats(questions: Iterable[Question]) -> dict:
         "single": counts[QType.SINGLE],
         "multiple": counts[QType.MULTIPLE],
         "judge": counts[QType.JUDGE],
+        "blank": counts[QType.BLANK],
         "fixed": fixed,
     }
 

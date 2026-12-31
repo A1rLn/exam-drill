@@ -395,7 +395,7 @@ class TestPracticeRegressions(unittest.TestCase):
         store = ProgressStore.load_for("题库", self.questions, self.dir)
         exam = ExamSession(rnd.papers[0], store, seed=1)
         bp = exam.paper_blueprint_dict()
-        self.assertEqual(bp, {"single": 2, "multiple": 1, "judge": 0})
+        self.assertEqual(bp, {"single": 2, "multiple": 1, "judge": 0, "blank": 0})
 
 
 class TestCliRegressions(unittest.TestCase):

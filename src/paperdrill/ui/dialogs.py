@@ -95,6 +95,7 @@ class BaseDialog(QDialog):
         row.setSpacing(self.theme.space_sm)
         for text, callback, kind in buttons:
             btn = QPushButton(text)
+            btn.setCursor(Qt.PointingHandCursor)
             if kind:
                 btn.setProperty("kind", kind)
             btn.clicked.connect(lambda _=False, cb=callback: cb())
@@ -107,6 +108,7 @@ class BaseDialog(QDialog):
         row = QHBoxLayout()
         row.addStretch(1)
         btn = QPushButton(text)
+        btn.setCursor(Qt.PointingHandCursor)
         btn.clicked.connect(self.accept)
         row.addWidget(btn)
         self.root.addLayout(row)
@@ -154,7 +156,7 @@ class WrongBookDialog(BaseDialog):
         lines: list[str] = []
         for i, q in enumerate(self.questions, start=1):
             lines.append(f"{i}. {q.stem}")
-            if q.qtype is not QType.JUDGE:
+            if q.qtype in (QType.SINGLE, QType.MULTIPLE):
                 for letter, opt in zip("ABCDEFGH", q.options, strict=False):
                     lines.append(f"    {letter}. {opt}")
             ans = q.answer_display + ("（定）" if q.fixed_order else "")
@@ -205,7 +207,8 @@ class QuestionFilterDialog(BaseDialog):
         bar.setSpacing(theme.space_sm)
         bar.addWidget(SectionLabel("题型", theme))
         self.type_box = QComboBox()
-        self.type_box.addItems(["全部", "单选题", "多选题", "判断题"])
+        self.type_box.setCursor(Qt.PointingHandCursor)
+        self.type_box.addItems(["全部", "单选题", "多选题", "判断题", "填空题"])
         self.type_box.currentIndexChanged.connect(lambda *_: self.reload())
         bar.addWidget(self.type_box)
         bar.addSpacing(theme.space_lg)
@@ -339,11 +342,13 @@ class QuestionFilterDialog(BaseDialog):
     @staticmethod
     def question_text(q: Question) -> str:
         lines = [q.stem, ""]
-        if q.qtype is not QType.JUDGE:
+        if q.qtype in (QType.SINGLE, QType.MULTIPLE):
             for letter, opt in zip("ABCDEFGH", q.options, strict=False):
                 lines.append(f"{letter}. {opt}")
-        else:
+        elif q.qtype is QType.JUDGE:
             lines.append("（判断题）")
+        else:
+            lines.append(f"（填空题，共 {max(1, q.blank_count)} 空）")
         lines.append("")
         lines.append(f"正确答案：{q.answer_display}" + ("（定）" if q.fixed_order else ""))
         if q.analysis:

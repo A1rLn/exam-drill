@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -37,9 +38,9 @@ from .theme import Theme
 
 __all__ = [
     "Card", "SectionLabel", "MutedLabel", "Badge", "StatPill", "SegmentedControl",
-    "OptionRow", "OptionData", "OPTION_STATES", "ProgressRing", "ScoreHeader", "EmptyState",
-    "HLine", "QuestionNavigator", "smooth_fade", "elide_text", "wrap_lines", "clear_layout",
-    "iter_children", "link_clicked",
+    "OptionRow", "OptionData", "OPTION_STATES", "BlankLineEdit", "ProgressRing",
+    "ScoreHeader", "EmptyState", "HLine", "QuestionNavigator", "smooth_fade",
+    "elide_text", "wrap_lines", "clear_layout", "iter_children", "link_clicked",
 ]
 
 
@@ -273,13 +274,13 @@ class QuestionNavigator(QWidget):
             if status not in ("correct", "wrong"):
                 # 未答的当前题用浅灰底，接近参考截图里的当前格
                 bg = t.surface_alt
-        radius = max(3, t.radius - 2)
+        radius = 7
         return (
             f"QPushButton{{background:{bg};color:{fg};border:{width}px solid {border};"
             f"border-radius:{radius}px;padding:0px;font-size:{t.font_size_small}px;"
             f"font-weight:{weight};}}"
-            f"QPushButton:hover{{border-color:{t.primary};}}"
-            f"QPushButton:pressed{{background:{t.surface_hover};}}"
+            f"QPushButton:hover{{background:{t.primary_weak};color:{t.primary};border-color:{t.primary};}}"
+            f"QPushButton:pressed{{background:{t.selection};}}"
         )
 
     def _apply_styles(self) -> None:
@@ -383,8 +384,10 @@ class StatPill(QWidget):
         self.theme = theme
         self.tone = tone
         self._label_text = label
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 4, 10, 4)
+        lay.setContentsMargins(12, 6, 12, 6)
         lay.setSpacing(6)
         self.label = QLabel(label, self)
         self.value = QLabel(value, self)
@@ -406,12 +409,17 @@ class StatPill(QWidget):
         t = self.theme
         if t is None:
             return
-        color = {"success": t.success, "danger": t.danger, "warning": t.warning,
-                 "primary": t.primary, "neutral": t.text_muted}.get(self.tone, t.text_muted)
+        fg, bg = {
+            "success": (t.success, t.success_weak),
+            "danger": (t.danger, t.danger_weak),
+            "warning": (t.warning, t.warning_weak),
+            "primary": (t.primary, t.primary_weak),
+            "neutral": (t.text_muted, t.surface_alt),
+        }.get(self.tone, (t.text_muted, t.surface_alt))
         self.setStyleSheet(
-            f"StatPill{{background:{t.surface_alt};border-radius:{t.radius + 2}px;}}")
+            f"StatPill{{background:{bg};border:1px solid {t.border};border-radius:10px;}}")
         self.label.setStyleSheet(f"color:{t.text_muted};font-size:{t.font_size_small}px;")
-        self.value.setStyleSheet(f"color:{color};font-weight:700;font-size:{t.font_size + 1}px;")
+        self.value.setStyleSheet(f"color:{fg};font-weight:700;font-size:{t.font_size + 1}px;")
 
 
 class SegmentedControl(QWidget):
@@ -427,9 +435,10 @@ class SegmentedControl(QWidget):
         self._buttons: dict[str, QPushButton] = {}
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
+        self.setAttribute(Qt.WA_StyledBackground, True)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(2, 2, 2, 2)
-        lay.setSpacing(2)
+        lay.setContentsMargins(3, 3, 3, 3)
+        lay.setSpacing(4)
         for key, label in self._options:
             btn = QPushButton(label, self)
             btn.setCheckable(True)
@@ -468,19 +477,22 @@ class SegmentedControl(QWidget):
             self.theme = theme
         t = self.theme
         self.setStyleSheet(f"SegmentedControl{{background:{t.surface_alt};"
-                           f"border-radius:{t.radius + 2}px;}}")
+                           f"border:1px solid {t.border};border-radius:10px;}}")
         for btn in self._buttons.values():
             btn.setStyleSheet(f"""
                 QPushButton {{
-                    background: transparent; border: none;
-                    border-radius: {t.radius}px; padding: 6px 14px;
-                    color: {t.text_muted};
+                    background: {t.surface}; border: none;
+                    border-radius: 7px; padding: 6px 14px;
+                    color: {t.text_muted}; font-weight: 600;
                 }}
-                QPushButton:hover {{ background: {t.surface_hover}; color: {t.text}; }}
+                QPushButton:hover {{
+                    background: {t.primary_weak}; color: {t.primary};
+                }}
                 QPushButton:checked {{
-                    background: {t.surface}; color: {t.primary}; font-weight: 700;
+                    background: {t.primary}; border: none;
+                    color: {t.text_inverse}; font-weight: 700;
                 }}
-                QPushButton:focus {{ border: 1px solid {t.focus}; }}
+                QPushButton:focus {{ border: 1.5px solid {t.focus}; }}
             """)
 
 
@@ -525,7 +537,7 @@ class OptionRow(QWidget):
         policy.setHeightForWidth(True)       # 显式声明：本控件高度依赖宽度
         self.setSizePolicy(policy)
         self.setAttribute(Qt.WA_Hover, True)
-        self.setMinimumHeight(44)
+        self.setMinimumHeight(48)
 
     # ------------------------------------------------------------ 数据
     def set_state(self, state: str, mark: str = "") -> None:
@@ -627,6 +639,14 @@ class OptionRow(QWidget):
             self.pressed.emit(self.letter)
         super().mouseReleaseEvent(event)
 
+    def focusInEvent(self, event) -> None:  # noqa: N802
+        self.update()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802
+        self.update()
+        super().focusOutEvent(event)
+
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter) and self.is_selectable():
             self.pressed.emit(self.letter)
@@ -638,11 +658,12 @@ class OptionRow(QWidget):
     def _colors(self) -> tuple[QColor, QColor, QColor, QColor, QColor]:
         """返回 (背景, 描边, 主文字, 徽标字色, 徽标底色)。"""
         t = self.theme
-        bg = t.color("surface")
+        has_focus = self.hasFocus() and self.isEnabled()
+        bg = QColor("#1C2333") if t.dark else QColor("#F8FAFC")
         border = t.color("border")
         text = t.color("text")
-        badge_fg = t.color("text_muted")
-        badge_bg = t.color("surface_alt")
+        badge_fg = t.color("primary")
+        badge_bg = t.color("primary_weak")
         if self.state == "selected":
             bg = t.color("primary_weak")
             border = t.color("primary")
@@ -673,10 +694,12 @@ class OptionRow(QWidget):
             text = t.color("text_faint")
             badge_fg = t.color("text_faint")
             badge_bg = t.color("surface")
-        if self._hover and self.is_selectable():
+        if (self._hover or has_focus) and self.is_selectable():
             border = t.color("primary")
+            badge_bg = t.color("primary")
+            badge_fg = t.color("text_inverse")
             if self.state == "default":
-                bg = t.color("surface_hover")
+                bg = t.color("primary_weak")
         return bg, border, text, badge_fg, badge_bg
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -688,7 +711,11 @@ class OptionRow(QWidget):
         radius = t.radius + 2
 
         # 背景 + 描边
-        painter.setPen(QPen(border, 2.0 if self.state in ("selected", "correct", "wrong") else 1.0))
+        has_focus = self.hasFocus() and self.isEnabled()
+        pen_width = (1.8 if (self.state in ("selected", "correct", "wrong")
+                             or ((self._hover or has_focus) and self.is_selectable()))
+                     else (1.2 if self.state == "default" else 1.0))
+        painter.setPen(QPen(border, pen_width))
         painter.setBrush(bg)
         painter.drawRoundedRect(rect, radius, radius)
 
@@ -736,6 +763,48 @@ class OptionRow(QWidget):
         painter.end()
 
 
+# ---------------------------------------------------------------- 填空输入框
+class BlankLineEdit(QLineEdit):
+    """填空题专用输入框：支持 Enter 跳空/提交、↑/↓ 切空、边界 ←/→ 翻题。"""
+
+    nav_prev_requested = Signal()
+    nav_next_requested = Signal()
+    move_blank_requested = Signal(int)
+    enter_requested = Signal()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        mods = event.modifiers() & (
+            Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier | Qt.ShiftModifier
+        )
+        if not mods:
+            key = event.key()
+            if key in (Qt.Key_Return, Qt.Key_Enter):
+                self.enter_requested.emit()
+                event.accept()
+                return
+            if key == Qt.Key_Up:
+                self.move_blank_requested.emit(-1)
+                event.accept()
+                return
+            if key == Qt.Key_Down:
+                self.move_blank_requested.emit(1)
+                event.accept()
+                return
+            if key == Qt.Key_Left:
+                if self.isReadOnly() or (not self.hasSelectedText() and self.cursorPosition() == 0):
+                    self.nav_prev_requested.emit()
+                    event.accept()
+                    return
+            if key == Qt.Key_Right:
+                if self.isReadOnly() or (
+                    not self.hasSelectedText() and self.cursorPosition() == len(self.text())
+                ):
+                    self.nav_next_requested.emit()
+                    event.accept()
+                    return
+        super().keyPressEvent(event)
+
+
 # ---------------------------------------------------------------- 环形进度
 class ProgressRing(QWidget):
     """环形进度（练习完成率 / 考试成绩）。居中显示百分比。"""
@@ -766,7 +835,7 @@ class ProgressRing(QWidget):
         t = self.theme
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        thickness = 10.0
+        thickness = 9.0
         rect = QRectF(self.rect()).adjusted(thickness / 2 + 1, thickness / 2 + 1,
                                             -thickness / 2 - 1, -thickness / 2 - 1)
         painter.setPen(QPen(t.color("surface_alt"), thickness, Qt.SolidLine, Qt.RoundCap))

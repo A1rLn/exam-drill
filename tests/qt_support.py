@@ -174,7 +174,8 @@ class QtTestCase(unittest.TestCase):
         session.restore_position()
         state.session = session
         state.scope = Scope.ALL if session.qtype_filter is None else {
-            "单选题": Scope.SINGLE, "多选题": Scope.MULTIPLE, "判断题": Scope.JUDGE,
+            "单选题": Scope.SINGLE, "多选题": Scope.MULTIPLE,
+            "判断题": Scope.JUDGE, "填空题": Scope.BLANK,
         }[session.qtype_filter.value]
         state.mode = session.mode
         ctrl._reset_practice_feedback("请作答（单选/判断点选即判，多选勾选后提交）")

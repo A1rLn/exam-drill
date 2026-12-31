@@ -12,10 +12,13 @@ from dataclasses import dataclass, field
 from enum import Enum
 from functools import lru_cache
 
+from typing import Sequence
+
 __all__ = [
     "QType", "Question", "Blueprint", "PaperItem", "Paper", "GenReport",
-    "AnswerParseError", "parse_answer", "normalize_text", "normalize_display",
-    "OPTION_LABELS",
+    "AnswerParseError", "parse_answer", "parse_blank_answers",
+    "normalize_blank_input", "judge_single_blank", "judge_blank_answers",
+    "normalize_text", "normalize_display", "OPTION_LABELS",
 ]
 
 OPTION_LABELS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -25,20 +28,21 @@ _TYPE_ALIASES: dict[str, "QType"] = {}
 
 
 class QType(Enum):
-    """题型：单选、多选、判断。"""
+    """题型：单选、多选、判断、填空。"""
 
     SINGLE = "单选题"
     MULTIPLE = "多选题"
     JUDGE = "判断题"
+    BLANK = "填空题"
 
     @property
     def short(self) -> str:
-        return {"单选题": "单选", "多选题": "多选", "判断题": "判断"}[self.value]
+        return {"单选题": "单选", "多选题": "多选", "判断题": "判断", "填空题": "填空"}[self.value]
 
     @property
     def key(self) -> str:
         """英文短键，用于配置/JSON。"""
-        return {"单选题": "single", "多选题": "multiple", "判断题": "judge"}[self.value]
+        return {"单选题": "single", "多选题": "multiple", "判断题": "judge", "填空题": "blank"}[self.value]
 
 
 def _register_aliases() -> None:
@@ -49,6 +53,8 @@ def _register_aliases() -> None:
                          "multiple", "multiple choice", "multi", "2", "m"],
         QType.JUDGE: ["判断题", "判断", "是非题", "对错题", "判断对错", "判断正误",
                       "judge", "true/false", "tf", "t/f", "3", "j"],
+        QType.BLANK: ["填空题", "填空", "多项填空", "blank", "fill",
+                      "fill-in-the-blank", "fill in the blank", "4", "b"],
     }
     for qtype, names in table.items():
         for name in names:
@@ -90,6 +96,8 @@ def parse_qtype(raw: object) -> "QType | None":
     if token in _TYPE_ALIASES:
         return _TYPE_ALIASES[token]
     # 退化匹配：包含关键字
+    if "填空" in token:
+        return QType.BLANK
     if "判断" in token or "是非" in token or "对错" in token:
         return QType.JUDGE
     if "多选" in token or "多项" in token:
@@ -184,6 +192,85 @@ def parse_answer(qtype: QType, raw: object, option_count: int) -> tuple[list[str
     return letters_sorted, None, fixed
 
 
+# ---------------------------------------------------------------- 填空题解析与判题
+_BLANK_SLOT_RE = re.compile(r"[（(]\s*[）)]|_{2,}")
+_BLANK_ALT_SPLIT_RE = re.compile(r"\s+[/|｜]\s+")
+_BLANK_SPACE_RE = re.compile(r"\s+")
+
+
+def parse_blank_answers(raw: object, stem: str = "") -> list[list[str]]:
+    """解析填空题参考答案，返回 ``[[空1等效答案...], [空2等效答案...], ...]``。
+
+    规则：
+    * 先按中英文分号 ``[;；]+`` 切分多空；
+    * 若只有一段且题干存在 ≥2 个空位、按顿号 ``、`` 切分恰好等于题干空位数，则拆成多空；
+    * 每一空仅按**带空白的斜杠/竖线** ``\\s+[/|｜]\\s+`` 切分等效参考答案，
+      保证 ``TCP/IP``、``C/S``、``10Mb/s``、``客户/服务器`` 不被误拆。
+    """
+    text = normalize_display(raw)
+    if not text:
+        raise AnswerParseError("填空题答案为空")
+    parts = [p.strip() for p in re.split(r"[;；]+", text) if p.strip()]
+    if not parts:
+        raise AnswerParseError("填空题答案为空")
+    if len(parts) == 1 and "、" in parts[0]:
+        stem_blanks = len(_BLANK_SLOT_RE.findall(stem or ""))
+        if stem_blanks >= 2:
+            sub = [p.strip() for p in parts[0].split("、") if p.strip()]
+            if len(sub) == stem_blanks:
+                parts = sub
+    groups: list[list[str]] = []
+    for part in parts:
+        seen: list[str] = []
+        for alt in _BLANK_ALT_SPLIT_RE.split(part):
+            cleaned = normalize_display(alt)
+            if cleaned and cleaned not in seen:
+                seen.append(cleaned)
+        if seen:
+            groups.append(seen)
+    if not groups:
+        raise AnswerParseError("填空题答案为空")
+    return groups
+
+
+def normalize_blank_input(text: object) -> str:
+    """填空题判题归一化：NFKC 全半角统一、统一逗号/斜杠、去空白、小写。"""
+    s = normalize_text(text)
+    if not s:
+        return ""
+    s = s.replace("，", ",").replace("／", "/")
+    s = _BLANK_SPACE_RE.sub("", s)
+    return s.lower()
+
+
+def judge_single_blank(user_text: object, accepted: Sequence[str]) -> bool:
+    """判断单个空是否命中任一等效参考答案（允许直接输入整组拼接写法）。"""
+    got = normalize_blank_input(user_text)
+    if not got:
+        return False
+    valid = {normalize_blank_input(a) for a in accepted if normalize_blank_input(a)}
+    if len(accepted) > 1:
+        joined = normalize_blank_input(" / ".join(a for a in accepted if a))
+        if joined:
+            valid.add(joined)
+    return got in valid
+
+
+def judge_blank_answers(user_inputs: Sequence[str],
+                        expected_groups: Sequence[Sequence[str]]) -> bool:
+    """逐空判题，全对返回 True；单串输入多空时支持按 ``;`` / ``；`` 拆分。"""
+    if not expected_groups:
+        return False
+    vals = [str(v or "") for v in user_inputs]
+    if len(vals) == 1 and len(expected_groups) > 1:
+        split_vals = [p.strip() for p in re.split(r"[;；]+", vals[0])]
+        if len(split_vals) == len(expected_groups):
+            vals = split_vals
+    if len(vals) != len(expected_groups):
+        return False
+    return all(judge_single_blank(u, exp) for u, exp in zip(vals, expected_groups, strict=True))
+
+
 # ---------------------------------------------------------------- 数据模型
 @lru_cache(maxsize=8192)
 def _fingerprint_cached(stem: str, options: "tuple[str, ...]") -> str:
@@ -206,16 +293,23 @@ class Question:
     fixed_order: bool = False
     analysis: str = ""
     src_row: int = 0
+    blank_answers: list[list[str]] = field(default_factory=list)
 
     @property
     def option_count(self) -> int:
         return len(self.options)
 
     @property
+    def blank_count(self) -> int:
+        return len(self.blank_answers)
+
+    @property
     def answer_display(self) -> str:
         """原始答案的展示文本。"""
         if self.qtype is QType.JUDGE:
             return "正确" if self.judge_answer else "错误"
+        if self.qtype is QType.BLANK:
+            return "；".join(" / ".join(g) for g in self.blank_answers)
         return "".join(self.answer_letters)
 
     @property
@@ -240,6 +334,10 @@ class Question:
         if self.qtype is QType.JUDGE:
             if self.judge_answer is None:
                 problems.append("判断题缺少答案")
+        elif self.qtype is QType.BLANK:
+            if not self.blank_answers or any(not g or not any(str(a).strip() for a in g)
+                                             for g in self.blank_answers):
+                problems.append("填空题缺少答案")
         else:
             if len(self.options) < 2:
                 problems.append(f"选项少于 2 个（实际 {len(self.options)}）")
@@ -255,37 +353,42 @@ class Blueprint:
     single: int = 0
     multiple: int = 0
     judge: int = 0
+    blank: int = 0
 
     def get(self, qtype: QType) -> int:
         return {QType.SINGLE: self.single, QType.MULTIPLE: self.multiple,
-                QType.JUDGE: self.judge}[qtype]
+                QType.JUDGE: self.judge, QType.BLANK: self.blank}[qtype]
 
     def set(self, qtype: QType, value: int) -> None:
         if qtype is QType.SINGLE:
             self.single = value
         elif qtype is QType.MULTIPLE:
             self.multiple = value
-        else:
+        elif qtype is QType.JUDGE:
             self.judge = value
+        else:
+            self.blank = value
 
     @property
     def total(self) -> int:
-        return self.single + self.multiple + self.judge
+        return self.single + self.multiple + self.judge + self.blank
 
     def items(self) -> list[tuple[QType, int]]:
         return [(QType.SINGLE, self.single), (QType.MULTIPLE, self.multiple),
-                (QType.JUDGE, self.judge)]
+                (QType.JUDGE, self.judge), (QType.BLANK, self.blank)]
 
     def describe(self) -> str:
         parts = [f"{t.short} {n}" for t, n in self.items() if n > 0]
         return "、".join(parts) if parts else "（空）"
 
     def to_dict(self) -> dict:
-        return {"single": self.single, "multiple": self.multiple, "judge": self.judge}
+        return {"single": self.single, "multiple": self.multiple,
+                "judge": self.judge, "blank": self.blank}
 
     @classmethod
     def from_dict(cls, data: dict) -> "Blueprint":
-        return cls(int(data.get("single", 0)), int(data.get("multiple", 0)), int(data.get("judge", 0)))
+        return cls(int(data.get("single", 0)), int(data.get("multiple", 0)),
+                   int(data.get("judge", 0)), int(data.get("blank", 0)))
 
 
 @dataclass
@@ -329,9 +432,9 @@ class Paper:
         return sum(len(v) for v in self.items.values())
 
     def all_items(self) -> list[PaperItem]:
-        """按 单选 → 多选 → 判断 的固定顺序返回全部题目。"""
+        """按 单选 → 多选 → 判断 → 填空 的固定顺序返回全部题目。"""
         out: list[PaperItem] = []
-        for qtype in (QType.SINGLE, QType.MULTIPLE, QType.JUDGE):
+        for qtype in (QType.SINGLE, QType.MULTIPLE, QType.JUDGE, QType.BLANK):
             out.extend(self.items.get(qtype, []))
         return out
 

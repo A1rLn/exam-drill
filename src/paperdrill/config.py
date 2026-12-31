@@ -24,14 +24,16 @@ _LIMITS = {
     "paper_single": (0, 10_000),
     "paper_multiple": (0, 10_000),
     "paper_judge": (0, 10_000),
+    "paper_blank": (0, 10_000),
     "round_length": (0, 10_000),
     "score_single": (0.0, 1_000.0),
     "score_multiple": (0.0, 1_000.0),
     "score_judge": (0.0, 1_000.0),
+    "score_blank": (0.0, 1_000.0),
 }
 _STR_CHOICES = {
     "mode": {"order", "random", "wrong", "fresh"},
-    "scope": {"all", "single", "multiple", "judge"},
+    "scope": {"all", "single", "multiple", "judge", "blank"},
     "theme": {"system", "light", "dark"},
     "last_page": {"practice", "exam", "library"},
 }
@@ -58,14 +60,17 @@ class AppSettings:
     paper_single: int = 20
     paper_multiple: int = 10
     paper_judge: int = 10
+    paper_blank: int = 0
     round_auto: bool = True
     round_length: int = 0
     # 评分
     score_single: float = 1.0
     score_multiple: float = 2.0
     score_judge: float = 1.0
+    score_blank: float = 1.0
     # 模拟考试
     record_exam_progress: bool = True
+    exam_auto_next: bool = False
     last_paper_label: str = ""
     window_geometry: str = ""
     # 界面（v1.3.0 Qt 版新增；旧配置文件缺这些字段时取默认值，互不影响）
@@ -76,12 +81,13 @@ class AppSettings:
     # ------------------------------------------------------------ 便捷
     def scores(self) -> dict:
         return {"single": float(self.score_single), "multiple": float(self.score_multiple),
-                "judge": float(self.score_judge)}
+                "judge": float(self.score_judge), "blank": float(self.score_blank)}
 
     def blueprint(self):
         from .paper import PaperBlueprint
 
-        return PaperBlueprint(int(self.paper_single), int(self.paper_multiple), int(self.paper_judge))
+        return PaperBlueprint(int(self.paper_single), int(self.paper_multiple),
+                              int(self.paper_judge), int(self.paper_blank))
 
     def save(self, path: "Path | None" = None) -> Path:
         p = Path(path) if path else settings_path()

@@ -143,7 +143,7 @@ class TestMultiSheetWorkbook(LayoutCase):
 
     def test_bad_rows_in_another_sheet_are_reported_with_sheet_name(self):
         path = self.xlsx("merge_bad_sheet", [HEADER, DATA[0]], sheets={
-            "第二张表": [HEADER, ["填空题", "坏题？", "甲", "乙", "丙", "丁", "", "A"]],
+            "第二张表": [HEADER, ["简答题", "坏题？", "甲", "乙", "丙", "丁", "", "A"]],
         })
         res = self.load(path)
         self.assertEqual(len(res.questions), 1)
